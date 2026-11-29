@@ -147,7 +147,7 @@ test.describe('admin chat histories page (read-only)', () => {
     await expect(page.getByRole('button', { name: /ส่ง/ })).toBeHidden();
     await expect(page.getByRole('button', { name: /บอท|เจ้าหน้าที่|ปิดเรื่อง|โอนแชท/ })).toBeHidden();
 
-    await page.getByRole('link', { name: /กลับประวัติการสนทนา/ }).click();
+    await page.getByRole('link', { name: '← กลับ', exact: true }).click();
     await expect(page).toHaveURL(/\/admin\/chat-histories$/);
   });
 
