@@ -104,10 +104,14 @@ test.describe('admin friends page', () => {
     await page.goto('/admin/friends', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/friends$/);
 
-    await expect(page.getByText(NAME_FOLLOWING)).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByText(NAME_UNFOLLOWED)).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText('ติดตามอยู่').first()).toBeVisible();
-    await expect(page.getByText('เลิกติดตาม').first()).toBeVisible();
+    const followingRow = page.getByRole('row').filter({
+      has: page.getByRole('link', { name: NAME_FOLLOWING, exact: true }),
+    });
+    const unfollowedRow = page.getByRole('row').filter({
+      has: page.getByRole('link', { name: NAME_UNFOLLOWED, exact: true }),
+    });
+    await expect(followingRow.getByRole('cell', { name: 'ACTIVE', exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(unfollowedRow.getByRole('cell', { name: 'UNFOLLOWED', exact: true })).toBeVisible({ timeout: 15_000 });
   });
 
   test('search narrows the friends table', async ({ page }) => {
@@ -127,7 +131,8 @@ test.describe('admin friends page', () => {
     await page.goto('/admin/friends', { waitUntil: 'domcontentloaded' });
     await expect(page.getByText(NAME_FOLLOWING)).toBeVisible({ timeout: 20_000 });
 
-    await page.getByLabel('กรองสถานะ').selectOption('unfollowed');
+    await page.getByRole('combobox', { name: 'กรองสถานะ' }).click();
+    await page.getByRole('option', { name: 'เลิกติดตาม', exact: true }).click();
     await expect(page.getByText(NAME_UNFOLLOWED)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText(NAME_FOLLOWING)).toBeHidden();
   });
