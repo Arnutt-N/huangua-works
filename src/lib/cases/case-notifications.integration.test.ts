@@ -2,13 +2,16 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Integration — ต้องมี local Postgres; พิสูจน์ outbox อยู่ใน tx เดียวกับเรื่องและส่งได้ครั้งเดียว */
-const notifyControl = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[], deliveries: [] as { status: string; retryable?: boolean; error?: string }[] }));
+const notifyControl = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[], deliveries: [] as { channel?: string; status: string; retryable?: boolean; error?: string }[] }));
 
 vi.mock('@/lib/notify', () => ({
-  notifyNewCase: vi.fn(async (notice: Record<string, unknown>) => {
+  notifyNewCase: vi.fn(async (notice: Record<string, unknown>, only?: string[]) => {
     notifyControl.calls.push(notice);
     // § คืนผลต่อ channel ตามที่ test ตั้งไว้ (ค่าเริ่มต้น = ส่งสำเร็จทุกช่องทาง)
-    return notifyControl.deliveries.map((d) => ({ channel: 'telegram', ...d }));
+    //   ถ้ามี only (retry เฉพาะช่องที่ค้าง) ให้กรองผลตามช่องที่ขอ — จำลอง sendNotification จริง
+    return notifyControl.deliveries
+      .map((d, i) => ({ channel: (d as { channel?: string }).channel ?? (i === 0 ? 'telegram' : 'discord'), ...d }))
+      .filter((d) => !only || only.includes(d.channel));
   }),
 }));
 
@@ -135,6 +138,41 @@ describe('case notification outbox · ฐานจริง', () => {
     const [row] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
     expect(row!.status).toBe('failed');
     expect(row!.nextAttemptAt).toBeNull();
+  });
+
+  it('retry ส่งเฉพาะช่องทางที่ค้าง ไม่ยิงซ้ำช่องทางที่ sent แล้ว (ข้อ 1)', async () => {
+    const db = await getDb();
+    // § telegram sent, discord 503 retryable → pending; retry ต้องยิงแค่ discord
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'sent' },
+      { channel: 'discord', status: 'failed', retryable: true, error: 'HTTP 503' },
+    ];
+    const payload = input({ title: `partial-retry ${RUN}`, cid: `93${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    createdCaseIds.push(first.caseId);
+
+    const r1 = await dispatchPendingCaseNotifications();
+    expect(r1).toMatchObject({ pending: 1, sent: 0 });
+    const [afterFirst] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(afterFirst!.sentChannels).toEqual(['telegram']);
+
+    // § บังคับให้ครบ nextAttemptAt แล้ว dispatch อีก — discord ฟื้น telegram ไม่ถูกยิงซ้ำ
+    await db.update(caseNotifications).set({ nextAttemptAt: new Date(Date.now() - 1000) })
+      .where(eq(caseNotifications.caseId, first.caseId));
+    const callsBefore = notifyControl.calls.length;
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'sent' },
+      { channel: 'discord', status: 'sent' },
+    ];
+    const r2 = await dispatchPendingCaseNotifications();
+    expect(r2).toMatchObject({ sent: 1 });
+    // § notifyNewCase ถูกเรียกรอบสอง แต่ only=[discord] — mock กรองผลคืนแค่ discord
+    expect(notifyControl.calls.length).toBe(callsBefore + 1);
+    const [afterSecond] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(afterSecond!.status).toBe('sent');
+    expect(afterSecond!.sentChannels?.sort()).toEqual(['discord', 'telegram']);
   });
 
   it('ส่งสำเร็จบางช่องทาง (หนึ่ง sent หนึ่ง skipped) → sent', async () => {

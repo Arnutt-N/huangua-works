@@ -117,6 +117,7 @@ export async function claimNextWebhookEvent(limit = 1): Promise<WebhookEventRow[
   // § กรอง eligibility + predecessor + backoff(due) ใน SQL ทั้งหมด ก่อน limit —
   //   เลือกเฉพาะคอลัมน์ที่ใช้ใน loop (id/attempts/updatedAt) ไม่ลาก payload ของทุก candidate
   //   ที่อาจถูกทิ้ง (ข้อ 11) payload โหลดเฉพาะตอนชนะ claim ผ่าน UPDATE..RETURNING
+  const candidatePool = Math.min(limit * 4, 100);
   const candidates = await db
     .select({ id: e.id, attempts: e.attempts, updatedAt: e.updatedAt })
     .from(e)
@@ -136,7 +137,7 @@ export async function claimNextWebhookEvent(limit = 1): Promise<WebhookEventRow[
       }))),
     ))
     .orderBy(asc(e.eventTimestamp), asc(e.id))
-    .limit(limit);
+    .limit(candidatePool);
   if (candidates.length === 0) return [];
 
   const claimed: WebhookEventRow[] = [];
@@ -160,13 +161,13 @@ export async function claimNextWebhookEvent(limit = 1): Promise<WebhookEventRow[
           eq(lineWebhookEvents.status, 'pending'),
           and(eq(lineWebhookEvents.status, 'processing'), lt(lineWebhookEvents.leaseUntil, now)),
         ),
+        // § ตรวจ due ซ้ำ ณ เวลา claim — ระหว่าง SELECT..UPDATE worker อื่นอาจเขียน attempts
+        //   ให้แถวหลุด backoff (ข้อ 7) ห้าม claim งานที่ยังไม่ครบรอบ
+        sql`(${lineWebhookEvents.attempts} = 0 OR ${lineWebhookEvents.updatedAt} <= ${now.toISOString()}::timestamp - make_interval(secs => least(power(2, ${lineWebhookEvents.attempts}), 60)))`,
       ))
       .returning();
     if (!won) continue;
-    claimed.push({
-      ...(won as WebhookEventRow),
-      attempts: row.attempts + 1,
-    });
+    claimed.push(won as WebhookEventRow);
     if (claimed.length >= limit) break;
   }
   return claimed;

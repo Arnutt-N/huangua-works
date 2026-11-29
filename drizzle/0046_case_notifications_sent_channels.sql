@@ -1,0 +1,1 @@
+ALTER TABLE "case_notifications" ADD COLUMN "sent_channels" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint

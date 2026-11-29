@@ -1,0 +1,1 @@
+ALTER TABLE "chat_broadcast_batches" ADD COLUMN "resolved_count" integer;--> statement-breakpoint

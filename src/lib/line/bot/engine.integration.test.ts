@@ -275,6 +275,29 @@ describe('durable LINE webhook events · integration', () => {
     expect((await rowOf(second.id!)).status).toBe('done');
   });
 
+  test('หก event ผู้ใช้เดียว → event ที่ 6 ยัง pending เมื่อครบเพดาน claim (ข้อ 3)', async () => {
+    // § เดิม claim ท้ายลูปแม้ครบ MAX_CLAIM_ROUNDS ทำให้ event ที่ 6 ถูก claim เป็น processing
+    //   แล้วไม่ประมวลผล รอ lease 60 วินาที — ต้องไม่ถูก claim จนกว่ารอบถัดไปจะเริ่ม
+    const raw = `${FIXTURE_PREFIX}U-cap`;
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const e = await enqueueWebhookEvent(messageEvent(raw, i * 10));
+      ids.push(e.id!);
+      OWNED_EVENT_IDS.push(e.id!);
+    }
+    const transport = createRecordingTransport();
+    await processWebhookEvents(50, transport);
+
+    // § event ที่ 6 ต้องยัง pending, attempts=0 (ยังไม่ถูก claim โดยไม่ประมวลผล)
+    const sixth = await rowOf(ids[5]!);
+    expect(sixth.status).toBe('pending');
+    expect(sixth.attempts).toBe(0);
+    // § รอบถัดไปหยิบได้ทันที
+    const next = await processWebhookEvents(50, transport);
+    expect(next.attempted).toBeGreaterThanOrEqual(1);
+    expect((await rowOf(ids[5]!)).status).toBe('done');
+  });
+
   test('backoff ใน SQL: event ที่ยังไม่ครบกำหนดไม่ถูก claim, ครบแล้วได้', async () => {
     const stamp = Date.now();
     const row = await insertRaw({

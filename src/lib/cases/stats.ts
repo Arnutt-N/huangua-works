@@ -95,9 +95,18 @@ function pickCounts(value: Record<string, unknown>): SnapshotStatusCounts | null
  * snapshot รุ่นใหม่ (มี metadata.statusCounts) เก็บยอดสะสมในคอลัมน์
  * snapshot รุ่นเก่า (ไม่มี statusCounts) คอลัมน์ totalReceived/totalClosed คือยอดสะสมรุ่นเดิม
  * ใช้แยกยอดรายวันกับยอดสะสมไม่ได้ — ต้องไม่ปนกับกราฟรายวัน (ข้อ 6)
+ *
+ * § ต้องมี dayVersion ปัจจุบันด้วย — เดิมก่อน�-#243 คำนวณขอบวัน Bangkok ผิด (ต่างกัน 14 ชม.)
+ *   แต่เขียน statusCounts เหมือนกัน isDailySnapshot เพียงดูมี statusCounts จึงอ่านค่าผิดเป็น
+ *   ข้อมูลรายวันถูก (ข้อ 8) ตรึง version นิยามวันที่ตรงกันเท่านั้นที่ถือเป็นข้อมูลรายวันใช้ได้
  */
+export const BANGKOK_DAY_VERSION = 2;
+
 export function isDailySnapshot(metadata: unknown): boolean {
-  return statusCountsFromSnapshot(metadata) !== null;
+  if (statusCountsFromSnapshot(metadata) === null) return false;
+  if (typeof metadata !== 'object' || metadata === null) return false;
+  const v = (metadata as { dayVersion?: unknown }).dayVersion;
+  return v === BANGKOK_DAY_VERSION;
 }
 
 /** ยอดรับ/ปิดรายวันของ snapshot แถวเดียว (คอลัมน์เดิมเปลี่ยนความหมายตามวันที่กรุงเทพ) */

@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { getDb, type DbOrTx } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
-import { lineUsers, chatConversations, chatMessages, lineWebhookEvents } from '@/lib/db/schema';
+import { lineUsers, chatConversations, chatMessages, lineWebhookEvents, chatCsatResponses } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import type { LineWebhookEvent, LineMessageEvent, LineFollowEvent, LinePostbackEvent, LineOutgoingMessage, LineProfile } from '../types';
 import type { ConversationMode } from '../chat-modes';
@@ -82,19 +82,26 @@ const EXTERNAL_TIMEOUT_MS = 5_000;
 //   ถ้า backlog ใหญ่กว่านี้คืนให้ cron/ping รอบถัดไปทำต่อ
 const MAX_CLAIM_ROUNDS = 5;
 
-function withTimeout<T>(promise: Promise<T>, label: string): Promise<T | null> {
+async function withTimeout<T>(promise: Promise<T>, label: string): Promise<T | null> {
   // § I/O ภายนอกต้องมีเพดาน — ถ้า LINE ค้างห้ามปล่อย transaction/lock เปิดรอไม่รู้จบ
-  return Promise.race([
-    promise,
-    new Promise<null>((resolve) => {
-      const timer = setTimeout(resolve, EXTERNAL_TIMEOUT_MS);
-      // § กัน timeout เองค้าง process ถ้า I/O ตอบเร็วกว่า
-      (timer as { unref?: () => void }).unref?.();
-    }),
-  ]).catch((error: unknown) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // § timeout คืน null ให้ตรงชนิดและ error path — ผู้ชนะคือ null เสมอ ไม่ใช่ undefined
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), EXTERNAL_TIMEOUT_MS);
+        // § กัน timeout เองค้าง process ถ้า I/O ตอบเร็วกว่า
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } catch (error) {
     console.error(`[line] ${label} failed`, error);
     return null;
-  });
+  } finally {
+    // § ยกเลิก timer เมื่อผลมาก่อน — เดิมไม่มี clearTimeout ทำให้ timer สะสมช่วง traffic สูง (ข้อ 12)
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /** เรียกก่อนเข้า effects transaction — ทุก network I/O อยู่ที่นี่ ไม่ใช่ใน lock */
@@ -236,6 +243,9 @@ export async function processWebhookEvents(
       }
     }
     }
+    // § ตรวจเพดานก่อน claim รอบถัดไป — เดิม claim ท้ายลูปแม้ครบเพดาน ทำให้ event ที่ 6
+    //   ถูก claim เป็น processing แล้วไม่มีการประมวลผล (ข้อ 3) รอ lease 60 วินาทีก่อนกลับเข้าคิว
+    if (rounds >= MAX_CLAIM_ROUNDS) break;
     claimed = await claimNextWebhookEvent(limit);
   }
   return result;
@@ -637,6 +647,15 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
         && parsed.getTime() <= Date.now()
         && (resolvedAt === null || parsed.getTime() <= resolvedAt.getTime());
       resolvedAt = valid ? parsed : null;
+    } else if (resolvedAt) {
+      // § ปุ่มรุ่นเก่าไม่มี ref — รับเฉพาะเมื่อห้องปิดรอบเดียว (ยังไม่มี CSAT เดิม)
+      //   เดิมผูกกับ resolvedAt ล่าสุดเสมอ กดปุ่มเก่าหลังปิดรอบใหม่จึงลงรอบใหม่ (ข้อ 10)
+      const priorRounds = await db
+        .select({ resolvedAt: chatCsatResponses.resolvedAt })
+        .from(chatCsatResponses)
+        .where(eq(chatCsatResponses.conversationId, conversationId))
+        .limit(1);
+      if (priorRounds.length > 0) resolvedAt = null;
     }
     const recorded = await recordCsatResponse(db, conversationId, csatData.score, resolvedAt);
     // § กดซ้ำไม่ตอบขอบคุณซ้ำ — คะแนนแถวแรกชนะแล้ว thank-you มีในประวัติแล้ว

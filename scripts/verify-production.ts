@@ -163,15 +163,15 @@ async function main() {
     criticalFailure = true;
   } else {
     try {
-      // 7.1 ยิงเฉพาะ /api/cron/ping ด้วย Bearer Token จริง (ปลอดภัย ไม่แก้ไขข้อมูล)
-      const pingRes = await fetchWithTimeout(`${baseUrl}/api/cron/ping`, {
+      // 7.1 ยิงเฉพาะ /api/cron/ping?health=1 ด้วย Bearer Token จริง (health ล้วน ไม่เรียก worker/ส่งข้อความ)
+      const pingRes = await fetchWithTimeout(`${baseUrl}/api/cron/ping?health=1`, {
         headers: { Authorization: `Bearer ${cronSecret}` },
       });
 
       if (pingRes.status === 200) {
-        console.log('  [PASS] /api/cron/ping - ตอบสนอง 200 OK (ยืนยัน Bearer CRON_SECRET สำเร็จ)');
+        console.log('  [PASS] /api/cron/ping?health=1 - ตอบสนอง 200 OK (ยืนยัน Bearer CRON_SECRET สำเร็จ)');
 
-        // 7.2 ตรวจสอบอีก 6 mutating endpoints แบบ Unauthenticated (ต้องได้ 401 Unauthorized)
+        // 7.2 ตรวจสอบอีก 7 mutating endpoints แบบ Unauthenticated (ต้องได้ 401 Unauthorized)
         const mutatingCronJobs = [
           'close-stale',
           'cleanup-hashes',
@@ -179,6 +179,7 @@ async function main() {
           'stats-refresh',
           'broadcast-send',
           'rich-menu-display',
+          'case-notifications',
         ];
 
         let cronGuardOk = true;
@@ -193,9 +194,13 @@ async function main() {
         }
         if (cronGuardOk) {
           console.log('  [PASS] Cron Security Guard: ปลอดภัยและพร้อมผูกกับ cron-job.org');
+        } else {
+          // § ผลไม่ตรงคาดในโหมด deploy gate ต้องทำให้ผ่านไม่ได้ (ข้อ 4)
+          criticalFailure = true;
         }
       } else {
         console.log(`  [WARN] /api/cron/ping ตอบสถานะ ${pingRes.status} (ตรวจสอบ CRON_SECRET หรือ URL)`);
+        criticalFailure = true;
       }
     } catch {
       console.log(
