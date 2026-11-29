@@ -31,7 +31,7 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
     const fetchMock = mockFetch(() => lineResponse(200));
     const { broadcastMessage } = await import('./client');
 
-    await broadcastMessage([{ type: 'text', text: 'สวัสดี' }], '11111111-1111-5111-8111-111111111111');
+    const ack = await broadcastMessage([{ type: 'text', text: 'สวัสดี' }], '11111111-1111-5111-8111-111111111111');
 
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     const headers = init.headers as Record<string, string>;
@@ -39,6 +39,7 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect((init.signal as AbortSignal).aborted).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ack).toEqual({ replayed: false });
   });
 
   it('multicast ส่ง retry key เดิมทุกครั้งที่เรียก retry', async () => {
@@ -65,15 +66,15 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
     expect(init.signal).toBeUndefined();
   });
 
-  it('409 พร้อม accepted request id ถือเป็นสำเร็จ', async () => {
-    const fetchMock = mockFetch(() =>
+  it('409 พร้อม accepted request id ถือเป็นสำเร็จและระบุว่าเป็นคำขอซ้ำ', async () => {
+    mockFetch(() =>
       lineResponse(409, { headers: { 'x-line-accepted-request-id': 'req-123' } }),
     );
     const { broadcastMessage } = await import('./client');
 
     await expect(
       broadcastMessage([{ type: 'text', text: 'สวัสดี' }], '33333333-3333-5333-8333-333333333333'),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ replayed: true });
   });
 
   it('409 ไม่มี accepted request id → โยน LineApiError status 409', async () => {
