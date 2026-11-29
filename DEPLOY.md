@@ -158,7 +158,8 @@ Upstash Redis ทำหน้าที่จำกัดอัตราการ
 | 4 | `stats-refresh` | `/api/cron/stats-refresh` | `0 9 * * *` | อัปเดตตารางสถิติสรุปรายวัน (ทุกวัน เวลา 09:00) |
 | 5 | `broadcast-send` | `/api/cron/broadcast-send` | `*/30 * * * *` | ตรวจสอบและส่ง LINE Broadcast ที่ตั้งเวลาไว้ (ทุก 30 นาที) |
 | 6 | `rich-menu-display` | `/api/cron/rich-menu-display` | `0 * * * *` | สลับเปิด/ปิด Rich Menu อัตโนมัติตามช่วงเวลา (ทุก 1 ชั่วโมง) |
-| 7 | `ping` | `/api/cron/ping` | `*/15 * * * *` | ตรวจสอบความพร้อมทำงานของระบบ (ทุก 15 นาที) |
+| 7 | `case-notifications` | `/api/cron/case-notifications` | `*/5 * * * *` | ส่ง outbox แจ้งเตือนเรื่องใหม่ที่รอ retry (ทุก 5 นาที) |
+| 8 | `ping` | `/api/cron/ping` | `*/15 * * * *` | ตรวจสอบความพร้อม + ประมวลผล LINE recovery (ทุก 15 นาที) |
 
 **การตั้งค่าในแต่ละ Job:**
 1. **URL:** `https://<URL-เว็บของคุณ><URL Path>`

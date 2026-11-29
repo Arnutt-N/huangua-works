@@ -1118,6 +1118,8 @@ export const caseNotifications = pgTable(
     status: text('status').notNull().default('pending'),
     attempts: integer('attempts').notNull().default(0),
     lastError: text('last_error'),
+    // § ช่องทาง notify ที่ส่งสำเร็จแล้ว — retry ข้ามช่องเหล่านี้ กันส่งซ้ำช่องทางที่ sent (ข้อ 1)
+    sentChannels: jsonb('sent_channels').$type<string[]>().notNull().default([]),
     // § lease/รอบลองใหม่ — worker ที่หยุดกลางรอบทิ้ง 'sending' ไว้ รอบถัดไป re-claim เมื่อ lease หมด
     leaseOwner: text('lease_owner'),
     claimedUntil: timestamp('claimed_until', { mode: 'date' }),
@@ -1148,6 +1150,8 @@ export const chatBroadcastBatches = pgTable(
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: timestamp('next_attempt_at', { mode: 'date' }),
     lastError: text('last_error'),
+    // § จำนวนผู้รับที่ส่งจริงของ batch accepted — เดิมเก็บใน Map ของ worker resume แล้วหาย (ข้อ 6)
+    resolvedCount: integer('resolved_count'),
   },
   (table) => ({
     broadcastBatchUnique: unique('chat_broadcast_batches_broadcast_batch_uid').on(table.broadcastId, table.batchIndex),

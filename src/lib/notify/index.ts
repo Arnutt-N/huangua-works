@@ -1,6 +1,6 @@
 import { sendTelegram } from './telegram';
 import { sendDiscord } from './discord';
-import type { NotifyDelivery, NotifyPayload } from './types';
+import type { NotifyChannel, NotifyDelivery, NotifyPayload } from './types';
 
 export type {
   NotifyChannel,
@@ -24,7 +24,7 @@ export { sendDiscord } from './discord';
  * จึงปิดการส่งทั้งหมดเมื่อ NODE_ENV=test เว้นแต่ตั้ง NOTIFY_ENABLE_IN_TEST=true
  * (ใช้ใน notify.test.ts ที่ stub fetch แล้วเท่านั้น — ไม่ใช่ค่าสำหรับ operator)
  */
-export async function sendNotification(payload: NotifyPayload): Promise<NotifyDelivery[]> {
+export async function sendNotification(payload: NotifyPayload, only?: NotifyChannel[]): Promise<NotifyDelivery[]> {
   const channels = [
     { channel: 'telegram', send: sendTelegram },
     { channel: 'discord', send: sendDiscord },
@@ -37,8 +37,11 @@ export async function sendNotification(payload: NotifyPayload): Promise<NotifyDe
   const text = [payload.subject, payload.message].filter(Boolean).join('\n\n');
 
   return Promise.all(
-    channels.map(async ({ channel, send }): Promise<NotifyDelivery> => {
-      try {
+    channels
+      // § retry ส่งเฉพาะช่องทางที่ยังไม่สำเร็จ — เดิมยิงซ้ำช่องทางที่ sent แล้ว (ข้อ 1)
+      .filter(({ channel }) => !only || only.includes(channel))
+      .map(async ({ channel, send }): Promise<NotifyDelivery> => {
+        try {
         return { channel, ...(await send(text)) };
       } catch (error) {
         return {
@@ -73,12 +76,12 @@ export function buildNewCaseNoticeText(notice: NewCaseNotice): string {
 /**
  * แจ้งเจ้าหน้าที่เมื่อรับเรื่องร้องเรียนใหม่ — fail-open เหมือน sendNotification
  */
-export async function notifyNewCase(notice: NewCaseNotice): Promise<NotifyDelivery[]> {
+export async function notifyNewCase(notice: NewCaseNotice, only?: NotifyChannel[]): Promise<NotifyDelivery[]> {
   try {
     return await sendNotification({
       subject: 'เรื่องร้องเรียนใหม่',
       message: buildNewCaseNoticeText(notice),
-    });
+    }, only);
   } catch (error) {
     console.warn('[notify] new-case notice failed', error);
     return [];

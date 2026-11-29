@@ -264,12 +264,22 @@ async function deliverPreparedBatches(
   const attemptsById = new Map<string, number>();
   // § จำนวนผู้รับที่ส่งจริงต่อชุด — resolve ใหม่ทุกครั้งอาจได้น้อยกว่าที่ตรึงไว้
   //   ห้ามนับ recipientHashes เป็นจำนวนส่ง (ข้อ 9) เก็บที่นี่แล้วใช้เป็น success
+  // § seed จาก checkpoint ของ batch accepted ที่ resume มา — เดิม Map ว่างทำให้ success=0 (ข้อ 6)
   const resolvedCountById = new Map<string, number>();
+  for (const b of batches) {
+    if (acceptedIds.has(b.id) && b.resolvedCount !== null) resolvedCountById.set(b.id, b.resolvedCount);
+  }
   const rejected: BatchRow[] = [];
 
   for (const batch of batches) {
     if (acceptedIds.has(batch.id)) continue;
     if (batch.nextAttemptAt && batch.nextAttemptAt > now) {
+      // § พบ deadline ในอนาคต — กำหนดตาราง parent + ปล่อย lease ใน transaction เดียว
+      //   เดิมคืน deferred โดยไม่ปล่อย lease parent ค้าง sending รอรอบกู้ (ข้อ 6)
+      await db.transaction(async (tx) => {
+        await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: batch.nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
+          .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)));
+      });
       return { kind: 'deferred', nextAttemptAt: batch.nextAttemptAt };
     }
 
@@ -312,21 +322,28 @@ async function deliverPreparedBatches(
       // § เขียนกำหนด retry ของ batch + คืน lease ของ broadcast ใน transaction เดียว —
       //   เดิมแยกสองคำสั่ง worker หยุดตรงกลางทำให้ batch ถย้ายวันแต่ broadcast ยัง sending
       //   แล้วรอบกู้คืนจะ claim ทับก่อน nextAttemptAt จนกว่าจะเก่า (ข้อ 8)
+      // § อัปเดต parent ก่อน เฉพาะเมื่อยังเป็น owner — worker เก่าที่เสีย lease ห้ามเขียน
+      //   deadline ทับ (ข้อ 6) ถ้า parent ไม่ตรง owner ห้ามแตะ batch
       await db.transaction(async (tx) => {
+        const moved = await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
+          .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
+          .returning({ id: chatBroadcasts.id });
+        if (moved.length === 0) return;
         await tx.update(chatBroadcastBatches).set({ attempts: 1, nextAttemptAt, lastError: result.deferred.message, updatedAt: new Date() })
           .where(eq(chatBroadcastBatches.id, batch.id));
-        await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
-          .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)));
       });
       return { kind: 'deferred', nextAttemptAt };
     }
 
     if (result.ok) {
       // § checkpoint ทันทีที่ LINE รับ — interrupt หลังจุดนี้ต้องไม่ส่งชุดเดิมซ้ำ
-      await db.update(chatBroadcastBatches).set({ status: 'accepted', attempts: result.attempts, lastError: null, updatedAt: new Date(), nextAttemptAt: null })
+      // § เก็บ resolvedCount ด้วย — resume แล้ว success ยังตรง ไม่หายเป็น 0 (ข้อ 6)
+      const resolved = resolvedCountById.get(batch.id) ?? 0;
+      await db.update(chatBroadcastBatches).set({ status: 'accepted', attempts: result.attempts, lastError: null, resolvedCount: resolved, updatedAt: new Date(), nextAttemptAt: null })
         .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')));
       acceptedIds.add(batch.id);
       attemptsById.set(batch.id, result.attempts);
+      resolvedCountById.set(batch.id, resolved);
       continue;
     }
 
@@ -373,11 +390,11 @@ async function deliverPreparedBatches(
 
   const written = await db
     .update(chatBroadcasts)
-    .set({ status: 'sent', sentAt: new Date(), totalRecipients: total, successCount: success, failedCount: 0, leaseOwner: null, updatedAt: new Date() })
+    .set({ status: 'sent', sentAt: new Date(), totalRecipients: total, successCount: success, failedCount: failed, leaseOwner: null, updatedAt: new Date() })
     .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
     .returning({ id: chatBroadcasts.id });
   if (written.length === 0) return { kind: 'skipped-not-claimable' };
-  return { kind: 'sent', totalRecipients: total, successCount: success, failedCount: 0 };
+  return { kind: 'sent', totalRecipients: total, successCount: success, failedCount: failed };
 }
 
 /** dry-run: นับผู้รับโดยไม่ส่งจริง — preview ก่อนกดส่ง (targeted นับจาก DB ไม่ยิง LINE) */

@@ -323,6 +323,20 @@
       "when": 1795872279070,
       "tag": "0045_reply_state_check_consistency",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1795930000000,
+      "tag": "0046_case_notifications_sent_channels",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1795930100000,
+      "tag": "0047_chat_broadcast_batches_resolved_count",
+      "breakpoints": true
     }
   ]
 }
