@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDb, getDb } from '@/lib/db';
 import { chatConversations, chatCsatResponses } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
-import { recordCsatResponse } from './csat';
+import { recordCsatResponse, resolveCsatRoundTimestamp } from './csat';
+import { changeMode } from '../conversation/mode-service';
 
 /**
  * Integration — ข้อ 10: กดปุ่มประเมินของรอบเก่าหลังเปิด-ปิดรอบใหม่
@@ -54,5 +55,37 @@ describe('recordCsatResponse · ผูกกับรอบปิด', () => {
     const byRound = new Map(rows.map((r) => [r.resolvedAt!.getTime(), r.score]));
     expect(byRound.get(ROUND1.getTime())).toBe(5);
     expect(byRound.get(ROUND2.getTime())).toBe(2);
+  });
+
+  it('ปิดสองรอบโดยรอบแรกไม่มีคำตอบ → ปุ่มรุ่นเก่าไม่มี roundRef ต้องถูกปฏิเสธ ไม่ย้ายคะแนนมารอบสอง', async () => {
+    const db = await getDb();
+    const conv2 = `it-csat-2r-${RUN}`;
+    await db.insert(chatConversations).values({
+      id: conv2,
+      lineUserIdHash: `it-csat-2r-${RUN}-hash`,
+      mode: 'human_active',
+    });
+    try {
+      // ปิดรอบที่ 1 (ไม่มีคำตอบ CSAT)
+      expect((await changeMode(db, conv2, 'resolved')).ok).toBe(true);
+      const r1At = await resolveCsatRoundTimestamp(db, conv2);
+      expect(r1At).toBeInstanceOf(Date);
+
+      // เปิดใหม่แล้วปิดรอบที่ 2
+      expect((await changeMode(db, conv2, 'bot_active')).ok).toBe(true);
+      expect((await changeMode(db, conv2, 'resolved')).ok).toBe(true);
+
+      // ปุ่มรุ่นเก่าไม่มี roundRef → ปฏิเสธ (null → invalid)
+      expect(await resolveCsatRoundTimestamp(db, conv2)).toBeNull();
+      const legacyAttempt = await recordCsatResponse(db, conv2, 4, await resolveCsatRoundTimestamp(db, conv2));
+      expect(legacyAttempt).toEqual({ kind: 'invalid' });
+
+      // ปุ่มรุ่นใหม่ที่มี roundRef ของรอบที่ 1 → ยังบันทึกให้รอบที่ 1 ได้
+      const r1RefTs = await resolveCsatRoundTimestamp(db, conv2, r1At!.toISOString());
+      expect(r1RefTs?.getTime()).toBe(r1At!.getTime());
+    } finally {
+      await db.delete(chatCsatResponses).where(eq(chatCsatResponses.conversationId, conv2));
+      await db.delete(chatConversations).where(eq(chatConversations.id, conv2));
+    }
   });
 });

@@ -100,7 +100,7 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
               claimCount++;
               if (row && claimCount <= 2 && v.status === 'sending') return [row];
               if (v.status === 'scheduled') return [{ id: 'stale-1' }];
-              if (v.status === 'sent' || v.status === 'failed') return [{ id: row?.id ?? 'b1' }];
+              if (v.status === 'sent' || v.status === 'failed' || v.status === undefined) return [{ id: row?.id ?? 'b1' }];
               return [];
             },
             then: (resolve: (x: unknown) => void) => resolve([]),
@@ -122,7 +122,7 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
           const list = Array.isArray(v) ? v : [v];
           if (name === 'chat_broadcast_batches') {
             batchInserts.push(...list);
-            batches.push(...list.map((item) => ({ ...item })));
+            batches.push(...list.map((item) => ({ status: 'pending', attempts: 0, resolvedCount: null, ...item })));
           } else {
             failedInserts.push(...list);
             failedInsertBatches.push(list);
@@ -510,9 +510,9 @@ describe('sendBroadcast · lease owner', () => {
                 if (currentStatus !== 'sending' || currentOwner === null || ownerParam === undefined) return [];
                 if (v.status === 'sent' || v.status === 'failed') {
                   terminalWrites.push({ set: v, sql: query.sql, params: query.params });
+                  currentStatus = v.status as string;
+                  currentOwner = null;
                 }
-                currentStatus = v.status as string;
-                currentOwner = null;
                 return [{ id: 'b1' }];
               },
             };

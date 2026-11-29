@@ -21,6 +21,7 @@ import { ALL_QUEUE_CATEGORIES, ALL_QUEUE_BOOKING_STATUSES } from '../queue/state
 import { CONVERSATION_MODES } from '../line/chat-modes';
 import { REPLY_OBJECT_TYPES } from '../line/reply-object-validation';
 import type { BroadcastTarget } from '../line/broadcast-target';
+import type { StoredSettlements } from '../notify/settlement';
 
 /**
  * Schema — อบต.หัวงัว citizen-help (PostgreSQL)
@@ -1119,7 +1120,7 @@ export const caseNotifications = pgTable(
     attempts: integer('attempts').notNull().default(0),
     lastError: text('last_error'),
     // § ช่องทาง notify ที่ส่งสำเร็จแล้ว — retry ข้ามช่องเหล่านี้ กันส่งซ้ำช่องทางที่ sent (ข้อ 1)
-    sentChannels: jsonb('sent_channels').$type<string[]>().notNull().default([]),
+    sentChannels: jsonb('sent_channels').$type<StoredSettlements>().notNull().default([]),
     // § lease/รอบลองใหม่ — worker ที่หยุดกลางรอบทิ้ง 'sending' ไว้ รอบถัดไป re-claim เมื่อ lease หมด
     leaseOwner: text('lease_owner'),
     claimedUntil: timestamp('claimed_until', { mode: 'date' }),

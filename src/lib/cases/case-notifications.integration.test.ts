@@ -2,11 +2,16 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Integration — ต้องมี local Postgres; พิสูจน์ outbox อยู่ใน tx เดียวกับเรื่องและส่งได้ครั้งเดียว */
-const notifyControl = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[], deliveries: [] as { channel?: string; status: string; retryable?: boolean; error?: string }[] }));
+const notifyControl = vi.hoisted(() => ({
+  calls: [] as Record<string, unknown>[],
+  onlyCalls: [] as (string[] | undefined)[],
+  deliveries: [] as { channel?: string; status: string; retryable?: boolean; error?: string }[],
+}));
 
 vi.mock('@/lib/notify', () => ({
   notifyNewCase: vi.fn(async (notice: Record<string, unknown>, only?: string[]) => {
     notifyControl.calls.push(notice);
+    notifyControl.onlyCalls.push(only);
     // § คืนผลต่อ channel ตามที่ test ตั้งไว้ (ค่าเริ่มต้น = ส่งสำเร็จทุกช่องทาง)
     //   ถ้ามี only (retry เฉพาะช่องที่ค้าง) ให้กรองผลตามช่องที่ขอ — จำลอง sendNotification จริง
     return notifyControl.deliveries
@@ -33,7 +38,10 @@ beforeAll(async () => {
 
 beforeEach(() => {
   // § เริ่มต้นส่งสำเร็จทุกช่องทาง — เคสเฉพาะจะ override notifyControl.deliveries
-  notifyControl.deliveries = [{ status: 'sent' }];
+  notifyControl.deliveries = [
+    { channel: 'telegram', status: 'sent' },
+    { channel: 'discord', status: 'sent' },
+  ];
 });
 
 afterAll(async () => {
@@ -126,7 +134,10 @@ describe('case notification outbox · ฐานจริง', () => {
 
   it('ล้มเหลวถาวร (4xx) ทุกช่องทาง → failed ไม่ตั้งรอ retry', async () => {
     const db = await getDb();
-    notifyControl.deliveries = [{ status: 'failed', retryable: false, error: 'HTTP 400' }];
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'failed', retryable: false, error: 'HTTP 400' },
+      { channel: 'discord', status: 'failed', retryable: false, error: 'HTTP 400' },
+    ];
     const payload = input({ title: `hardfail ${RUN}`, cid: `96${RUN}`.slice(0, 13).padEnd(13, '0') });
     const first = await db.transaction((tx) => createCaseInTx(tx, payload));
     if (!first.ok) return;
@@ -156,7 +167,7 @@ describe('case notification outbox · ฐานจริง', () => {
     const r1 = await dispatchPendingCaseNotifications();
     expect(r1).toMatchObject({ pending: 1, sent: 0 });
     const [afterFirst] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
-    expect(afterFirst!.sentChannels).toEqual(['telegram']);
+    expect(afterFirst!.sentChannels).toEqual({ telegram: { state: 'sent' } });
 
     // § บังคับให้ครบ nextAttemptAt แล้ว dispatch อีก — discord ฟื้น telegram ไม่ถูกยิงซ้ำ
     await db.update(caseNotifications).set({ nextAttemptAt: new Date(Date.now() - 1000) })
@@ -172,7 +183,92 @@ describe('case notification outbox · ฐานจริง', () => {
     expect(notifyControl.calls.length).toBe(callsBefore + 1);
     const [afterSecond] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
     expect(afterSecond!.status).toBe('sent');
-    expect(afterSecond!.sentChannels?.sort()).toEqual(['discord', 'telegram']);
+    expect(Object.keys(afterSecond!.sentChannels).sort()).toEqual(['discord', 'telegram']);
+    expect(notifyControl.onlyCalls.at(-1)).toEqual(['discord']);
+  });
+
+  it('discord ล้มถาวร + telegram 503 → รอบถัดไปเรียกเฉพาะ telegram และจำสาเหตุของ discord', async () => {
+    const db = await getDb();
+    notifyControl.deliveries = [
+      { channel: 'discord', status: 'failed', retryable: false, error: 'HTTP 400' },
+      { channel: 'telegram', status: 'failed', retryable: true, error: 'HTTP 503' },
+    ];
+    const payload = input({ title: `perm-vs-retry ${RUN}`, cid: `92${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+
+    await dispatchPendingCaseNotifications();
+    expect(notifyControl.onlyCalls.at(-1)).toEqual(['telegram', 'discord']);
+
+    await db.update(caseNotifications).set({ nextAttemptAt: new Date(Date.now() - 1000) })
+      .where(eq(caseNotifications.caseId, first.caseId));
+    notifyControl.deliveries = [{ channel: 'telegram', status: 'sent' }];
+    const r2 = await dispatchPendingCaseNotifications();
+
+    expect(notifyControl.onlyCalls.at(-1)).toEqual(['telegram']);
+    expect(r2).toMatchObject({ failed: 1, pending: 0 });
+    const [row] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(row!.status).toBe('failed');
+    expect(row!.lastError).toContain('discord: HTTP 400');
+    expect(row!.sentChannels).toMatchObject({ discord: { state: 'permanent_failure' }, telegram: { state: 'sent' } });
+  });
+
+  it('รอบที่ 8 ที่ยัง retryable → tally นับ failed ตามที่เขียนจริง ไม่ใช่ pending', async () => {
+    const db = await getDb();
+    notifyControl.deliveries = [{ status: 'failed', retryable: true, error: 'HTTP 503' }];
+    const payload = input({ title: `round8 ${RUN}`, cid: `91${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+    await db.update(caseNotifications).set({ attempts: 7 }).where(eq(caseNotifications.caseId, first.caseId));
+
+    const result = await dispatchPendingCaseNotifications();
+
+    expect(result).toMatchObject({ failed: 1, pending: 0 });
+    const [row] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(row).toMatchObject({ status: 'failed', attempts: 8, nextAttemptAt: null });
+  });
+
+  it('เขียนผลครั้งแรกล้มหลัง provider รับแล้ว → เขียนซ้ำด้วยผลเดิม ไม่ส่งซ้ำรอบถัดไป', async () => {
+    const db = await getDb();
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'sent' },
+      { channel: 'discord', status: 'sent' },
+    ];
+    const payload = input({ title: `write-fail ${RUN}`, cid: `90${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+
+    const realUpdate = db.update.bind(db);
+    let failedOnce = false;
+    const spy = vi.spyOn(db, 'update').mockImplementation(((table: Parameters<typeof realUpdate>[0]) => {
+      const builder = realUpdate(table);
+      const realSet = builder.set.bind(builder);
+      builder.set = ((values: Parameters<typeof realSet>[0]) => {
+        const v = values as { status?: string };
+        if (!failedOnce && v.status === 'sent') {
+          failedOnce = true;
+          throw new Error('simulated write failure');
+        }
+        return realSet(values);
+      }) as typeof builder.set;
+      return builder;
+    }) as typeof db.update);
+    const callsBefore = notifyControl.calls.length;
+    let result;
+    try {
+      result = await dispatchPendingCaseNotifications();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(result).toMatchObject({ sent: 1, pending: 0 });
+    expect(notifyControl.calls.length - callsBefore).toBe(1);
+    const [row] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(row!.status).toBe('sent');
+    expect(Object.keys(row!.sentChannels).sort()).toEqual(['discord', 'telegram']);
   });
 
   it('ส่งสำเร็จบางช่องทาง (หนึ่ง sent หนึ่ง skipped) → sent', async () => {
@@ -195,7 +291,10 @@ describe('case notification outbox · ฐานจริง', () => {
 
   it('งานค้างที่ sending เมื่อ worker หยุด (lease หมด) → re-claim และส่งได้', async () => {
     const db = await getDb();
-    notifyControl.deliveries = [{ status: 'sent' }];
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'sent' },
+      { channel: 'discord', status: 'sent' },
+    ];
     const payload = input({ title: `stuck ${RUN}`, cid: `94${RUN}`.slice(0, 13).padEnd(13, '0') });
     const first = await db.transaction((tx) => createCaseInTx(tx, payload));
     if (!first.ok) return;

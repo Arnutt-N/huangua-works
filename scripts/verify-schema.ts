@@ -1,37 +1,69 @@
 #!/usr/bin/env tsx
 /**
- * verify-schema.ts — schema gate: ตรงว่า DB ปลายทางมี column/index/constraint ที่โค้ดพึ่ง
+ * verify-schema.ts — schema gate: DB ปลายทางต้องมีโครงสร้างที่โค้ดพึ่ง ตรงทั้ง type, nullability,
+ *   default, นิยาม index/CHECK และ ledger มี migration ที่โค้ดพึ่ง
  *
- * § review 2026-11-29 ข้อ 5: commit หรือ Vercel ผ่านไม่ยืนยันฐานปลายทาง — ต้องเทียบ ledger
- *   กับโครงสร้างจริงในแต่ละ environment ก่อน apply/rely ถ้าขาดอะไรที่โค้ดใช้ ให้ exit 1
- *   เพื่อให้ deploy gate มองเห็น (ข้อ 4) ใช้ได้ทั้ง local, staging, production ผ่าน DATABASE_URL
+ * โหมด:
+ *   (ปกติ)            migrated — เข้มงวด ใช้กับ staging/production ที่ migrate ด้วย runner
+ *   --structure-only  ตรวจเฉพาะโครงสร้าง ใช้กับ local ที่ `drizzle-kit push` (ledger ว่างโดยธรรมชาติ)
+ *                     ผลที่ได้ไม่ยืนยัน migration — ห้ามใช้เป็นหลักฐานอนุมัติ release
+ *
+ * ใช้ได้กับ local, staging, production ผ่าน DATABASE_URL (อ่านอย่างเดียว)
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from 'dotenv';
 import postgres from 'postgres';
+import {
+  REQUIRED_MIGRATION_TAGS,
+  TARGET_SCHEMA,
+  evaluateSchema,
+  migrationHash,
+  type Catalog,
+  type GateMode,
+} from '../src/lib/db/schema-gate';
 
 config({ path: '.env.local', override: false });
 config({ path: '.env', override: false });
 
-interface Expectation {
-  table: string;
-  kind: 'column' | 'index' | 'constraint';
-  name: string;
+async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
+  const columns = await sql<{ schema: string; table: string; name: string; dataType: string; notNull: boolean; defaultExpr: string | null }[]>`
+    SELECT n.nspname AS schema, c.relname AS "table", a.attname AS name,
+           format_type(a.atttypid, a.atttypmod) AS "dataType",
+           a.attnotnull AS "notNull",
+           pg_get_expr(d.adbin, d.adrelid) AS "defaultExpr"
+    FROM pg_attribute a
+    JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE n.nspname = ${TARGET_SCHEMA} AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped`;
+  const indexes = await sql<{ schema: string; table: string; name: string; definition: string }[]>`
+    SELECT schemaname AS schema, tablename AS "table", indexname AS name, indexdef AS definition
+    FROM pg_indexes WHERE schemaname = ${TARGET_SCHEMA}`;
+  const constraints = await sql<{ schema: string; table: string; name: string; definition: string; validated: boolean }[]>`
+    SELECT n.nspname AS schema, c.relname AS "table", k.conname AS name,
+           pg_get_constraintdef(k.oid) AS definition, k.convalidated AS validated
+    FROM pg_constraint k
+    JOIN pg_class c ON c.oid = k.conrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ${TARGET_SCHEMA}`;
+  const presentRows = await sql<{ present: boolean }[]>`
+    SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
+  const ledger = presentRows[0]?.present ? await sql<{ hash: string }[]>`SELECT hash FROM drizzle.__drizzle_migrations` : null;
+  return {
+    columns: [...columns],
+    indexes: [...indexes],
+    constraints: [...constraints],
+    ledger: ledger ? [...ledger] : null,
+  };
 }
 
-// § สิ่งที่โค้ดพึ่งจริง — เพิ่มเมื่อเพิ่ม migration ที่โค้ดอ่าน/เขียน
-const EXPECTATIONS: Expectation[] = [
-  // ข้อ 1/2 — outbox lease + per-channel retry (migration 0044, 0046)
-  { table: 'case_notifications', kind: 'column', name: 'lease_owner' },
-  { table: 'case_notifications', kind: 'column', name: 'claimed_until' },
-  { table: 'case_notifications', kind: 'column', name: 'next_attempt_at' },
-  { table: 'case_notifications', kind: 'column', name: 'sent_channels' },
-  { table: 'case_notifications', kind: 'index', name: 'case_notifications_due_idx' },
-  // ข้อ 6 — broadcast resolved count checkpoint (migration 0047)
-  { table: 'chat_broadcast_batches', kind: 'column', name: 'resolved_count' },
-  // ข้อ 13 — reply_state CHECK ตรง schema (migration 0042/0045)
-  { table: 'line_webhook_events', kind: 'constraint', name: 'line_webhook_events_reply_state_check' },
-  { table: 'line_webhook_events', kind: 'column', name: 'event_timestamp' },
-];
+function requiredMigrations(): { tag: string; hash: string }[] {
+  return REQUIRED_MIGRATION_TAGS.map((tag) => ({
+    tag,
+    hash: migrationHash(readFileSync(join(process.cwd(), 'drizzle', `${tag}.sql`), 'utf8')),
+  }));
+}
 
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
@@ -39,40 +71,18 @@ async function main(): Promise<void> {
     console.error('[verify-schema] FAIL: ขาด DATABASE_URL');
     process.exit(1);
   }
+  const mode: GateMode = process.argv.includes('--structure-only') ? 'structure-only' : 'migrated';
   const sql = postgres(url);
-  const missing: string[] = [];
   try {
-    for (const e of EXPECTATIONS) {
-      let found = false;
-      if (e.kind === 'column') {
-        const rows = await sql`SELECT 1 FROM information_schema.columns
-          WHERE table_name = ${e.table} AND column_name = ${e.name} LIMIT 1`;
-        found = rows.length > 0;
-      } else if (e.kind === 'index') {
-        const rows = await sql`SELECT 1 FROM pg_indexes
-          WHERE tablename = ${e.table} AND indexname = ${e.name} LIMIT 1`;
-        found = rows.length > 0;
-      } else {
-        const rows = await sql`SELECT 1 FROM pg_constraint
-          WHERE conname = ${e.name} LIMIT 1`;
-        found = rows.length > 0;
-      }
-      if (!found) missing.push(`${e.table}.${e.name} (${e.kind})`);
-    }
-    // § ledger ต้องมีแถว — ถ้า __drizzle_migrations ว่าง = migration ยังไม่ถูก apply ที่ env นี้
-    const ledger = await sql`SELECT count(*)::int AS c FROM drizzle.__drizzle_migrations`;
-    const ledgerCount = Number((ledger[0] as { c: number }).c);
-
-    if (missing.length > 0) {
-      console.error('[verify-schema] FAIL: โครงสร้างที่ขาดใน DB ปลายทาง:');
-      for (const m of missing) console.error(`  - ${m}`);
-      console.error('  รัน `npx drizzle-kit push` หรือ apply migration ก่อน rely ที่ env นี้');
+    const result = evaluateSchema({ catalog: await readCatalog(sql), requiredMigrations: requiredMigrations(), mode });
+    if (result.problems.length > 0) {
+      console.error('[verify-schema] FAIL: DB ปลายทางไม่ตรงกับที่โค้ดพึ่ง:');
+      for (const p of result.problems) console.error(`  - ${p}`);
+      console.error('  apply migration ที่ env นี้ด้วย runner (หรือ `drizzle-kit push` เฉพาะ local แล้วรันด้วย --structure-only)');
       process.exit(1);
     }
-    if (ledgerCount === 0) {
-      console.warn('[verify-schema] WARN: drizzle.__drizzle_migrations ว่าง — โครงสร้างตรงแต่ ledger ไม่ยืนยันที่มา (ควร apply migration ที่ env นี้จริง)');
-    }
-    console.log(`[verify-schema] PASS: โครงสร้างครบ ${EXPECTATIONS.length} รายการ (ledger rows=${ledgerCount})`);
+    const scope = result.ledgerVerified ? 'โครงสร้างและ ledger ตรง' : 'โครงสร้างตรง (structure-only: ledger ไม่ได้ตรวจ)';
+    console.log(`[verify-schema] PASS: ${scope} ${result.checked} รายการ`);
   } finally {
     await sql.end();
   }

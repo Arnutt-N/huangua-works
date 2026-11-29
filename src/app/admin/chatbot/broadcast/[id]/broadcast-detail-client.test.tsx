@@ -94,8 +94,25 @@ describe('BroadcastDetailClient', () => {
     await user.click(screen.getByRole('button', { name: 'ส่งทันที' }));
 
     await waitFor(() => expect(sendBroadcast).toHaveBeenCalledWith('b1'));
+    expect(await screen.findByText('ส่งประกาศสำเร็จ')).toBeInTheDocument();
     expect(nativeConfirm).not.toHaveBeenCalled();
     nativeConfirm.mockRestore();
+  });
+
+  it('กดส่งแล้วได้ deferred → แสดงเวลานัดรอบถัดไป ไม่ใช่ส่งสำเร็จ', async () => {
+    const user = userEvent.setup();
+    getBroadcast
+      .mockResolvedValueOnce({ ok: true, data: item() })
+      .mockResolvedValueOnce({ ok: true, data: item({ status: 'scheduled', scheduledAt: '2026-01-01T01:00:00Z' }) });
+    sendBroadcast.mockResolvedValue({ ok: true, data: { ok: true, deferred: true, nextAttemptAt: '2026-01-01T01:00:00Z' } });
+    render(<BroadcastDetailClient broadcastId="b1" />);
+    await screen.findAllByText('ประกาศน้ำประปา');
+
+    await user.click(screen.getByRole('button', { name: 'ส่ง' }));
+    await user.click(await screen.findByRole('button', { name: 'ส่งทันที' }));
+
+    expect(await screen.findByText(/ระบบนัดส่งใหม่อัตโนมัติเวลา/)).toBeInTheDocument();
+    expect(screen.queryByText('ส่งประกาศสำเร็จ')).not.toBeInTheDocument();
   });
 
   it('ไม่มีข้อมูลแสดงข้อความไทย', async () => {

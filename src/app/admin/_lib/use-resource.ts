@@ -45,7 +45,7 @@ export interface UseResourceResult<TData> {
   reload: () => Promise<void>;
   mutate: <TResult>(
     fn: () => Promise<ApiResult<TResult>>,
-    successMsg: string,
+    successMsg: string | ((data: TResult) => string),
     mutateOpts?: { reload?: boolean },
   ) => Promise<boolean>;
   setData: (updater: (prev: TData | null) => TData | null) => void;
@@ -174,7 +174,7 @@ export function useResource<TData>(options: UseResourceOptions<TData>): UseResou
   const mutate = useCallback(
     async <TResult,>(
       fn: () => Promise<ApiResult<TResult>>,
-      successMsg: string,
+      successMsg: string | ((data: TResult) => string),
       mutateOpts?: { reload?: boolean },
     ): Promise<boolean> => {
       if (mutateInFlightRef.current) return false;
@@ -185,7 +185,7 @@ export function useResource<TData>(options: UseResourceOptions<TData>): UseResou
           notify('error', res.error);
           return false;
         }
-        notify('success', successMsg);
+        notify('success', typeof successMsg === 'function' ? successMsg(res.data) : successMsg);
         // § mutation สำเร็จ = ผู้ใช้แก้ปัญหาที่ทำให้ error ค้างแล้ว → เคลียร์ persistent error
         // (กรณี reload:false จะไม่มี load มาล้างให้ ไม่งั้น error เก่าค้างตลอดไป)
         setError(null);

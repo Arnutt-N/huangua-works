@@ -68,25 +68,40 @@ class BroadcastSendError extends Error {
 }
 
 class BroadcastDeferredError extends Error {
-  constructor(readonly delayMs: number) {
+  constructor(readonly delayMs: number, readonly attempts: number) {
     super('defer broadcast until Retry-After');
   }
 }
 
-async function sendWithRetry(retryKey: string, send: (retryKey: string) => Promise<void>): Promise<void> {
+interface SendResult {
+  attempts: number;
+  /** LINE ตอบ 409 ว่ารับคำขอด้วย retry key นี้ไปแล้ว — ผู้รับคือชุดของคำขอแรกที่ถูกรับ */
+  replayed: boolean;
+}
+
+// § เพดานรวมข้ามรอบ defer — กัน 429 ยาวซ้ำๆ วน scheduled ไม่จบ (attempts สะสมใน batch ข้ามรอบ)
+export const MAX_TOTAL_ATTEMPTS = MAX_ATTEMPTS * 2;
+
+async function sendWithRetry(
+  retryKey: string,
+  send: (retryKey: string) => Promise<{ replayed: boolean } | void>,
+  priorAttempts = 0,
+): Promise<SendResult> {
   let lastError: unknown = null;
   let attempts = 0;
   for (attempts = 1; attempts <= MAX_ATTEMPTS; attempts++) {
     try {
-      await send(retryKey);
-      return;
+      const ack = await send(retryKey);
+      return { attempts, replayed: ack?.replayed === true };
     } catch (err) {
       lastError = err;
       if (!isTransientError(err) || attempts === MAX_ATTEMPTS) break;
       const delay = retryDelayMs(err, attempts);
       // § 429 Retry-After ยาว → คืน lease ให้ cron รอบอื่น แทนการนอนครอง worker เดียว
+      //   แต่ถ้าสะสมครบเพดานรวมแล้วให้ล้มจริง ไม่ defer ต่อ
       if (delay > DEFER_THRESHOLD_MS && err instanceof LineApiError && err.status === 429) {
-        throw new BroadcastDeferredError(delay);
+        if (priorAttempts + attempts >= MAX_TOTAL_ATTEMPTS) break;
+        throw new BroadcastDeferredError(delay, attempts);
       }
       await new Promise((r) => setTimeout(r, delay));
     }
@@ -166,7 +181,7 @@ async function deliverAndRecord(
   if (target.kind === 'line_user_ids' && batches.length === 0) {
     return markFailed(db, id, 'ไม่พบผู้รับเป้าหมายในระบบ', { total: 0, success: 0, failed: 0 }, owner);
   }
-  return deliverPreparedBatches(db, id, messages, owner, batches);
+  return deliverPreparedBatches(db, id, messages, owner, batches, target);
 }
 
 async function prepareBatches(db: Db, id: string, target: BroadcastTarget): Promise<BatchRow[]> {
@@ -251,43 +266,79 @@ async function recordFailedRecipients(db: DbOrTx, broadcastId: string, hashes: s
     });
 }
 
+const LEGACY_ESTIMATE_NOTE = 'ยอดผู้รับของบางชุดประมาณจากรายชื่อที่ตรึงไว้ (ชุดที่ส่งก่อน migration 0047 ไม่มีจำนวนที่ส่งจริง)';
+const UNRESOLVED_AT_SEND_ERROR = 'ผู้รับถูกลบหรือถอดรหัสไม่ได้ตอนส่ง';
+const UNRESOLVED_AT_PREPARE_ERROR = 'ไม่พบผู้รับหรือถอดรหัสไม่ได้ก่อนเตรียมชุด';
+
+/**
+ * § เขียนผลของ batch ภายใต้ owner ปัจจุบันเท่านั้น — แตะ parent (lease_owner = owner) ใน tx เดียวกับ batch
+ *   0 แถว = lease ถูกยึดไปแล้ว ห้ามเขียนอะไรต่อ (worker ใหม่เป็นเจ้าของ batch นี้)
+ */
+async function writeAsOwner<T>(
+  db: Db,
+  id: string,
+  owner: string,
+  write: (tx: DbOrTx) => Promise<T>,
+): Promise<{ owned: true; value: T } | { owned: false }> {
+  return db.transaction(async (tx) => {
+    const touched = await tx
+      .update(chatBroadcasts)
+      .set({ updatedAt: new Date() })
+      .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
+      .returning({ id: chatBroadcasts.id });
+    if (touched.length === 0) return { owned: false } as const;
+    return { owned: true, value: await write(tx) } as const;
+  });
+}
+
+interface FailedGroup { hashes: string[]; attempts: number; error: string }
+
 async function deliverPreparedBatches(
   db: Db,
   id: string,
   messages: LineOutgoingMessage[],
   owner: string,
   batches: BatchRow[],
+  target: BroadcastTarget,
 ): Promise<SendBroadcastOutcome> {
   const now = new Date();
   let firstError: string | null = null;
   const acceptedIds = new Set(batches.filter((b) => b.status === 'accepted').map((b) => b.id));
-  const attemptsById = new Map<string, number>();
-  // § จำนวนผู้รับที่ส่งจริงต่อชุด — resolve ใหม่ทุกครั้งอาจได้น้อยกว่าที่ตรึงไว้
-  //   ห้ามนับ recipientHashes เป็นจำนวนส่ง (ข้อ 9) เก็บที่นี่แล้วใช้เป็น success
-  // § seed จาก checkpoint ของ batch accepted ที่ resume มา — เดิม Map ว่างทำให้ success=0 (ข้อ 6)
+  // § จำนวนผู้รับที่ LINE รับจริงต่อชุด — ห้ามนับ recipientHashes เป็นจำนวนส่ง
   const resolvedCountById = new Map<string, number>();
+  let legacyEstimated = false;
   for (const b of batches) {
-    if (acceptedIds.has(b.id) && b.resolvedCount !== null) resolvedCountById.set(b.id, b.resolvedCount);
+    if (!acceptedIds.has(b.id)) continue;
+    if (b.resolvedCount !== null) resolvedCountById.set(b.id, b.resolvedCount);
+    else if (b.recipientIds !== null) {
+      // § ชุดที่ accepted ก่อน migration 0047 ไม่มีจำนวนที่ส่งจริง — ใช้ขนาดรายชื่อที่ตรึงไว้เป็นเพดานบน
+      //   ดีกว่านับเป็น 0 ซึ่งทำให้ทุกผู้รับที่ LINE รับไปแล้วถูกรายงานว่าล้ม แล้วติดหมายเหตุให้เห็นว่าเป็นค่าประมาณ
+      resolvedCountById.set(b.id, b.recipientHashes.length);
+      legacyEstimated = true;
+    }
   }
+  const attemptsById = new Map<string, number>();
+  const unresolvedAtSend: FailedGroup[] = [];
   const rejected: BatchRow[] = [];
 
   for (const batch of batches) {
     if (acceptedIds.has(batch.id)) continue;
     if (batch.nextAttemptAt && batch.nextAttemptAt > now) {
-      // § พบ deadline ในอนาคต — กำหนดตาราง parent + ปล่อย lease ใน transaction เดียว
-      //   เดิมคืน deferred โดยไม่ปล่อย lease parent ค้าง sending รอรอบกู้ (ข้อ 6)
-      await db.transaction(async (tx) => {
-        await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: batch.nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
-          .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)));
-      });
+      // § พบ deadline ในอนาคต — กำหนดตาราง parent + ปล่อย lease เฉพาะเมื่อยังเป็น owner
+      const moved = await db
+        .update(chatBroadcasts)
+        .set({ status: 'scheduled', scheduledAt: batch.nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
+        .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
+        .returning({ id: chatBroadcasts.id });
+      if (moved.length === 0) return { kind: 'skipped-not-claimable' };
       return { kind: 'deferred', nextAttemptAt: batch.nextAttemptAt };
     }
 
-    let result: { ok: true; attempts: number } | { ok: false; error: BroadcastSendError } | { deferred: BroadcastDeferredError };
+    let result: { ok: true; send: SendResult; sentCount: number; unresolved: string[] } | { ok: false; error: BroadcastSendError } | { deferred: BroadcastDeferredError };
     try {
       if (batch.recipientIds === null) {
-        await sendWithRetry(batch.retryKey, (key) => broadcastMessage(messages, key));
-        resolvedCountById.set(batch.id, 0); // path 'all' ไม่มีรายชื่อ — นับจาก dry-run ตอนท้าย
+        const send = await sendWithRetry(batch.retryKey, (key) => broadcastMessage(messages, key), batch.attempts);
+        result = { ok: true, send, sentCount: 0, unresolved: [] }; // path 'all' ไม่มีรายชื่อ — นับจาก dry-run ตอนท้าย
       } else {
         const rows = await db
           .select({ id: lineUsers.id, lineUserIdEnc: lineUsers.lineUserIdEnc })
@@ -300,13 +351,27 @@ async function deliverPreparedBatches(
             try { rawByPk.set(r.id, decryptLineId(r.lineUserIdEnc)); } catch { /* ข้าม */ }
           }
         }
-        const rawIds = batch.recipientIds
-          .map((pk) => rawByPk.get(pk))
-          .filter((v): v is string => v !== undefined);
-        await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key));
-        resolvedCountById.set(batch.id, rawIds.length);
+        const rawIds: string[] = [];
+        const unresolved: string[] = [];
+        batch.recipientIds.forEach((pk, i) => {
+          const raw = rawByPk.get(pk);
+          if (raw === undefined) unresolved.push(batch.recipientHashes[i]!);
+          else rawIds.push(raw);
+        });
+        // § บันทึกจำนวนในคำขอที่กำลังจะส่งก่อนยิง (เฉพาะครั้งแรก) — ถ้า LINE รับแต่ตอบกลับไม่ถึง
+        //   รอบ retry ที่ได้ 409 ต้องใช้จำนวนของคำขอแรก ไม่ใช่ขนาดรายชื่อรอบใหม่
+        if (batch.resolvedCount === null) {
+          const recorded = await writeAsOwner(db, id, owner, (tx) =>
+            tx.update(chatBroadcastBatches).set({ resolvedCount: rawIds.length, updatedAt: new Date() })
+              .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+          if (!recorded.owned) return { kind: 'skipped-not-claimable' };
+        }
+        const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
+        const sentCount = send.replayed ? (batch.resolvedCount ?? rawIds.length) : rawIds.length;
+        // § รายชื่อรอบนี้ใช้อธิบายส่วนต่างได้เฉพาะเมื่อคำขอนี้คือคำขอที่ LINE รับ หรือจำนวนตรงกับคำขอแรก
+        const explainable = !send.replayed || sentCount === rawIds.length;
+        result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
       }
-      result = { ok: true, attempts: 1 };
     } catch (err) {
       if (err instanceof BroadcastDeferredError) {
         result = { deferred: err };
@@ -318,46 +383,54 @@ async function deliverPreparedBatches(
     }
 
     if ('deferred' in result) {
-      const nextAttemptAt = new Date(Date.now() + result.deferred.delayMs);
-      // § เขียนกำหนด retry ของ batch + คืน lease ของ broadcast ใน transaction เดียว —
-      //   เดิมแยกสองคำสั่ง worker หยุดตรงกลางทำให้ batch ถย้ายวันแต่ broadcast ยัง sending
-      //   แล้วรอบกู้คืนจะ claim ทับก่อน nextAttemptAt จนกว่าจะเก่า (ข้อ 8)
-      // § อัปเดต parent ก่อน เฉพาะเมื่อยังเป็น owner — worker เก่าที่เสีย lease ห้ามเขียน
-      //   deadline ทับ (ข้อ 6) ถ้า parent ไม่ตรง owner ห้ามแตะ batch
-      await db.transaction(async (tx) => {
-        const moved = await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
+      const deferred = result.deferred;
+      const nextAttemptAt = new Date(Date.now() + deferred.delayMs);
+      // § parent + batch ใน tx เดียว และเฉพาะ owner ปัจจุบัน — worker ที่เสีย lease ห้ามเขียน deadline ทับ
+      //   attempts สะสมข้ามรอบ defer เพื่อให้เพดานรวมทำงาน
+      const moved = await db.transaction(async (tx) => {
+        const parent = await tx.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: nextAttemptAt, leaseOwner: null, updatedAt: new Date() })
           .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
           .returning({ id: chatBroadcasts.id });
-        if (moved.length === 0) return;
-        await tx.update(chatBroadcastBatches).set({ attempts: 1, nextAttemptAt, lastError: result.deferred.message, updatedAt: new Date() })
+        if (parent.length === 0) return false;
+        await tx.update(chatBroadcastBatches).set({ attempts: batch.attempts + deferred.attempts, nextAttemptAt, lastError: deferred.message, updatedAt: new Date() })
           .where(eq(chatBroadcastBatches.id, batch.id));
+        return true;
       });
+      if (!moved) return { kind: 'skipped-not-claimable' };
       return { kind: 'deferred', nextAttemptAt };
     }
 
     if (result.ok) {
       // § checkpoint ทันทีที่ LINE รับ — interrupt หลังจุดนี้ต้องไม่ส่งชุดเดิมซ้ำ
-      // § เก็บ resolvedCount ด้วย — resume แล้ว success ยังตรง ไม่หายเป็น 0 (ข้อ 6)
-      const resolved = resolvedCountById.get(batch.id) ?? 0;
-      await db.update(chatBroadcastBatches).set({ status: 'accepted', attempts: result.attempts, lastError: null, resolvedCount: resolved, updatedAt: new Date(), nextAttemptAt: null })
-        .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')));
+      //   เขียนเฉพาะ owner ปัจจุบันและเฉพาะแถวที่ยัง pending — ถ้าเสีย lease หยุดทันที ไม่เขียนทับผลของ worker ใหม่
+      const { send, sentCount, unresolved } = result;
+      const totalAttempts = batch.attempts + send.attempts;
+      const checkpoint = await writeAsOwner(db, id, owner, (tx) =>
+        tx.update(chatBroadcastBatches).set({ status: 'accepted', attempts: totalAttempts, lastError: null, resolvedCount: sentCount, updatedAt: new Date(), nextAttemptAt: null })
+          .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+      if (!checkpoint.owned) return { kind: 'skipped-not-claimable' };
       acceptedIds.add(batch.id);
-      attemptsById.set(batch.id, result.attempts);
-      resolvedCountById.set(batch.id, resolved);
+      attemptsById.set(batch.id, totalAttempts);
+      resolvedCountById.set(batch.id, sentCount);
+      if (unresolved.length > 0) unresolvedAtSend.push({ hashes: unresolved, attempts: 1, error: UNRESOLVED_AT_SEND_ERROR });
       continue;
     }
 
     const error = result.error.message;
     firstError ??= error;
-    await db.update(chatBroadcastBatches).set({ attempts: result.error.attempts, lastError: error.slice(0, 500), updatedAt: new Date() })
-      .where(eq(chatBroadcastBatches.id, batch.id));
-    attemptsById.set(batch.id, result.error.attempts);
+    const totalAttempts = batch.attempts + result.error.attempts;
+    const failedWrite = await writeAsOwner(db, id, owner, (tx) =>
+      tx.update(chatBroadcastBatches).set({ attempts: totalAttempts, lastError: error.slice(0, 500), updatedAt: new Date() })
+        .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+    if (!failedWrite.owned) return { kind: 'skipped-not-claimable' };
+    attemptsById.set(batch.id, totalAttempts);
     rejected.push(batch);
   }
 
   const accepted = batches.filter((b) => acceptedIds.has(b.id));
   let total: number;
   let success: number;
+  const failedGroups: FailedGroup[] = [];
   if (batches[0]?.recipientIds === null) {
     total = 0;
     success = 0;
@@ -367,10 +440,17 @@ async function deliverPreparedBatches(
       success = total;
     }
   } else {
-    // § total = จำนวนที่ตรึงไว้ตอนเตรียมชุด (ผู้รับที่ตั้งใจ) — success = จำนวนที่ resolve
-    //   แล้วส่งจริง ส่วนที่หายไปถูกนับเป็น failed ไม่ใช่หายไปจากยอด (ข้อ 9)
-    total = batches.reduce((sum, b) => sum + b.recipientHashes.length, 0);
+    // § total = ผู้รับที่ตั้งใจ (target เดิม) — ผู้รับที่หายก่อนเตรียมชุดหรือ resolve ไม่ได้ตอนส่งต้องเป็น failed
+    //   พร้อมแถวเหตุผล ไม่หายจากยอด
+    const intended = target.kind === 'line_user_ids' ? [...new Set(target.ids)] : [];
+    total = intended.length;
     success = accepted.reduce((sum, b) => sum + (resolvedCountById.get(b.id) ?? 0), 0);
+    const batched = new Set(batches.flatMap((b) => b.recipientIds ?? []));
+    const lost = intended.filter((pk) => !batched.has(pk));
+    if (lost.length > 0) {
+      failedGroups.push({ hashes: lost.map((pk) => recipientHash(`unresolved:${pk}`)), attempts: 1, error: UNRESOLVED_AT_PREPARE_ERROR });
+    }
+    failedGroups.push(...unresolvedAtSend);
   }
   const failed = Math.max(0, total - success);
 
@@ -383,18 +463,31 @@ async function deliverPreparedBatches(
         for (const batch of rejected) {
           await recordFailedRecipients(tx, id, batch.recipientHashes, Math.max(1, attemptsById.get(batch.id) ?? 1), batch.lastError ?? firstError ?? 'unknown');
         }
+        for (const g of failedGroups) await recordFailedRecipients(tx, id, g.hashes, g.attempts, g.error);
       }
       return outcome;
     });
   }
 
-  const written = await db
-    .update(chatBroadcasts)
-    .set({ status: 'sent', sentAt: new Date(), totalRecipients: total, successCount: success, failedCount: failed, leaseOwner: null, updatedAt: new Date() })
-    .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
-    .returning({ id: chatBroadcasts.id });
-  if (written.length === 0) return { kind: 'skipped-not-claimable' };
-  return { kind: 'sent', totalRecipients: total, successCount: success, failedCount: failed };
+  return db.transaction(async (tx) => {
+    const written = await tx
+      .update(chatBroadcasts)
+      .set({
+        status: 'sent',
+        sentAt: new Date(),
+        totalRecipients: total,
+        successCount: success,
+        failedCount: failed,
+        errorMessage: legacyEstimated ? LEGACY_ESTIMATE_NOTE : null,
+        leaseOwner: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(chatBroadcasts.id, id), eq(chatBroadcasts.leaseOwner, owner)))
+      .returning({ id: chatBroadcasts.id });
+    if (written.length === 0) return { kind: 'skipped-not-claimable' } as const;
+    for (const g of failedGroups) await recordFailedRecipients(tx, id, g.hashes, g.attempts, g.error);
+    return { kind: 'sent', totalRecipients: total, successCount: success, failedCount: failed } as const;
+  });
 }
 
 /** dry-run: นับผู้รับโดยไม่ส่งจริง — preview ก่อนกดส่ง (targeted นับจาก DB ไม่ยิง LINE) */

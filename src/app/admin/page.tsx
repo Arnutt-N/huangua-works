@@ -21,10 +21,12 @@ import {
 } from '@/lib/cases/state-machine';
 import { formatThaiDateLong, THAI_MONTHS_SHORT } from '@/lib/thai-date';
 import {
+  bangkokDateKey,
   dailyCountsFromSnapshot,
   deriveStatusStats,
   isDailySnapshot,
   statusCountsFromSnapshot,
+  summarizeTrendWindows,
   totalCasesFromSnapshot,
 } from '@/lib/cases/stats';
 
@@ -139,15 +141,12 @@ export default async function AdminDashboardPage() {
   }
   const hasDailyTrend = trendPoints.length > 0;
 
-  // คำนวณปริมาณรับเข้าใน 7 วันล่าสุด
-  const recent7Days = trendPoints.slice(-7);
-  const recentIntakeVelocity = recent7Days.reduce((sum, p) => sum + p.received, 0);
-
-  // คำนวณแนวโน้มเปรียบเทียบกับเดือนที่ผ่านมา (30 วันล่าสุด เทียบกับ 30 วันก่อนหน้า)
-  const current30Days = trendPoints.slice(-30);
-  const previous30Days = trendPoints.slice(-60, -30);
-  const currentMonthIntake = current30Days.reduce((sum, p) => sum + p.received, 0);
-  const previousMonthIntake = previous30Days.reduce((sum, p) => sum + p.received, 0);
+  // § เทียบช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้าตาม Bangkok date key ปฏิทิน
+  //   ไม่ใช้ slice(-N) จากจำนวนแถว เพราะวันที่ข้อมูลขาดจะเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
+  const { recentIntakeVelocity, currentMonthIntake, previousMonthIntake } = summarizeTrendWindows(
+    trendPoints,
+    bangkokDateKey(now),
+  );
 
   let momDirection: 'up' | 'down' | 'flat' = 'flat';
   let momPct = 0;

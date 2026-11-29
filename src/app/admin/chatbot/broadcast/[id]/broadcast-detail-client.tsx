@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { adminApi, type BroadcastItem } from '@/app/admin/_lib/admin-api';
+import { formatSendBroadcastFeedback } from '../send-feedback';
 import { useResource } from '@/app/admin/_lib/use-resource';
 import {
   ArrowLeft,
@@ -136,7 +137,7 @@ export function BroadcastDetailClient({ broadcastId }: { broadcastId: string }) 
     });
     if (!ok) return;
     setSending(true);
-    await mutate(() => adminApi.sendBroadcast(item.id), 'ส่งประกาศสำเร็จ');
+    await mutate(() => adminApi.sendBroadcast(item.id), formatSendBroadcastFeedback);
     setSending(false);
   }
 

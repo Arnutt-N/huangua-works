@@ -62,6 +62,57 @@ export function bangkokDateKey(date: Date): string {
   return bangkokDateFormatter.format(date);
 }
 
+/** § เลื่อน Bangkok date key (YYYY-MM-DD) ตามจำนวนวันปฏิทิน — ใช้เทียบช่วง 7/30 วันแบบไม่ข้ามวันหาย */
+export function shiftBangkokDateKey(dateKey: string, deltaDays: number): string {
+  const base = Date.parse(`${dateKey}T00:00:00.000Z`);
+  return new Date(base + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+export interface TrendWindowSummary {
+  recentIntakeVelocity: number;
+  currentMonthIntake: number;
+  previousMonthIntake: number;
+  missing7Days: number;
+  missingCurrent30Days: number;
+  missingPrevious30Days: number;
+}
+
+/**
+ * § รวมยอดช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้า โดยอิง Bangkok date key เป็นขอบเขตปฏิทิน
+ *   ไม่ใช่ตัดจากจำนวนแถว (slice) ซึ่งทำให้วันขาดเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
+ */
+export function summarizeTrendWindows(
+  points: readonly { date: string; received: number }[],
+  todayKey: string,
+): TrendWindowSummary {
+  const byDate = new Map<string, number>();
+  for (const p of points) {
+    byDate.set(p.date, (byDate.get(p.date) ?? 0) + p.received);
+  }
+  const sumRange = (startOffset: number, endOffset: number) => {
+    let sum = 0;
+    let missing = 0;
+    for (let offset = startOffset; offset <= endOffset; offset++) {
+      const key = shiftBangkokDateKey(todayKey, offset);
+      const val = byDate.get(key);
+      if (val === undefined) missing++;
+      else sum += val;
+    }
+    return { sum, missing };
+  };
+  const r7 = sumRange(-6, 0);
+  const c30 = sumRange(-29, 0);
+  const p30 = sumRange(-59, -30);
+  return {
+    recentIntakeVelocity: r7.sum,
+    currentMonthIntake: c30.sum,
+    previousMonthIntake: p30.sum,
+    missing7Days: r7.missing,
+    missingCurrent30Days: c30.missing,
+    missingPrevious30Days: p30.missing,
+  };
+}
+
 export interface SnapshotStatusCounts {
   received?: number;
   closed?: number;

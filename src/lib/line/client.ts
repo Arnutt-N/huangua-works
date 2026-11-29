@@ -37,14 +37,19 @@ export function getHeaders(retryKey?: string): HeadersInit {
   };
 }
 
+/** replayed = LINE ตอบ 409 ว่ารับคำขอด้วย retry key เดิมไปแล้ว (ผู้รับคือชุดของคำขอแรกที่ถูกรับ ไม่ใช่ชุดของคำขอนี้) */
+export interface SendAck {
+  replayed: boolean;
+}
+
 interface PostLineOptions {
   retryKey?: string;
   timeoutMs?: number;
 }
 
-async function postLine(endpoint: string, payload: unknown, opts: PostLineOptions = {}): Promise<void> {
+async function postLine(endpoint: string, payload: unknown, opts: PostLineOptions = {}): Promise<SendAck> {
   // § circuit breaker ห่อทุก POST — LINE ล่ม 5 ครั้งติด open 30s แล้ว fast-fail
-  await withLineCircuit(endpoint, async () => {
+  return withLineCircuit(endpoint, async (): Promise<SendAck> => {
     const res = await fetch(`${LINE_API_BASE}${endpoint}`, {
       method: 'POST',
       headers: getHeaders(opts.retryKey),
@@ -53,10 +58,11 @@ async function postLine(endpoint: string, payload: unknown, opts: PostLineOption
     });
     if (!res.ok) {
       // § 409 พร้อม accepted request id แปลว่า LINE รับคำขอเดิมแล้ว (retry ด้วย key เดิม) — ถือว่าสำเร็จ
-      if (res.status === 409 && (res.headers.get('x-line-accepted-request-id') ?? '').trim() !== '') return;
+      if (res.status === 409 && (res.headers.get('x-line-accepted-request-id') ?? '').trim() !== '') return { replayed: true };
       const detail = await res.text().catch(() => '');
       throw new LineApiError(endpoint, res.status, detail.slice(0, 500), retryAfterFrom(res, res.status));
     }
+    return { replayed: false };
   });
 }
 
@@ -150,12 +156,12 @@ export async function getProfile(userId: string): Promise<LineProfile | null> {
 // § timeout เฉพาะ broadcast/multicast — ถ้า connection ตัดหลัง LINE รับแล้ว retry ด้วย key เดิมต้องไม่ซ้ำ
 const BROADCAST_TIMEOUT_MS = 10000;
 
-export async function broadcastMessage(messages: LineOutgoingMessage[], retryKey: string): Promise<void> {
-  await postLine('/message/broadcast', { messages }, { retryKey, timeoutMs: BROADCAST_TIMEOUT_MS });
+export async function broadcastMessage(messages: LineOutgoingMessage[], retryKey: string): Promise<SendAck> {
+  return postLine('/message/broadcast', { messages }, { retryKey, timeoutMs: BROADCAST_TIMEOUT_MS });
 }
 
-export async function multicast(userIds: string[], messages: LineOutgoingMessage[], retryKey: string): Promise<void> {
-  await postLine('/message/multicast', { to: userIds, messages }, { retryKey, timeoutMs: BROADCAST_TIMEOUT_MS });
+export async function multicast(userIds: string[], messages: LineOutgoingMessage[], retryKey: string): Promise<SendAck> {
+  return postLine('/message/multicast', { to: userIds, messages }, { retryKey, timeoutMs: BROADCAST_TIMEOUT_MS });
 }
 
 export interface FollowerIdsResponse {
