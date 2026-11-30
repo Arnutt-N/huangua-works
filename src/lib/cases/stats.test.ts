@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   bangkokDateKey,
   dailyCountsFromSnapshot,
+  shiftBangkokDateKey,
+  summarizeTrendWindows,
   deriveStatusStats,
   statusCountsFromSnapshot,
   totalCasesFromSnapshot,
@@ -91,5 +93,27 @@ describe('dailyCountsFromSnapshot', () => {
     expect(
       dailyCountsFromSnapshot({ totalReceived: '3', totalClosed: '2' }),
     ).toEqual({ arrivals: 3, closures: 2 });
+  });
+});
+
+describe('summarizeTrendWindows', () => {
+  it('ช่องว่างใน snapshot ไม่ดึงวันนอกช่วง 7 วันหรือ 30 วันเข้ามาปน', () => {
+    const today = '2026-11-29';
+    const points = [
+      // นอกช่วง 7 วัน (8 วันที่แล้ว) — เดิม slice(-7) จะดึงเข้ามารวมถ้ามีวันขาด
+      { date: shiftBangkokDateKey(today, -7), received: 100 },
+      // อยู่ในช่วง 7 วัน (6 วันที่แล้ว กับ วันนี้)
+      { date: shiftBangkokDateKey(today, -6), received: 4 },
+      { date: today, received: 6 },
+      // อยู่ในช่วง 30 วันก่อนหน้า (-59 .. -30)
+      { date: shiftBangkokDateKey(today, -35), received: 20 },
+      // เกิน 60 วัน — ต้องไม่ถูกนับใน 30 วันก่อนหน้า
+      { date: shiftBangkokDateKey(today, -60), received: 999 },
+    ];
+    const summary = summarizeTrendWindows(points, today);
+    expect(summary.recentIntakeVelocity).toBe(10);
+    expect(summary.missing7Days).toBe(5);
+    expect(summary.currentMonthIntake).toBe(110);
+    expect(summary.previousMonthIntake).toBe(20);
   });
 });

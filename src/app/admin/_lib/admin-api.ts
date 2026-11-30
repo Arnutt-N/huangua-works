@@ -18,6 +18,11 @@ export interface OkBody {
   ok: boolean;
 }
 
+/** § ส่งแล้ว (counts) หรือแค่นัดรอบใหม่ (deferred + nextAttemptAt) — ต้องแยกกัน ห้ามยืนยันว่าส่งสำเร็จเมื่อ deferred */
+export type SendBroadcastBody =
+  | { ok: true; deferred: true; nextAttemptAt: string }
+  | { ok: true; deferred?: false; totalRecipients: number; successCount: number; failedCount: number };
+
 export interface ListOf<T> {
   items: T[];
 }
@@ -537,8 +542,8 @@ export const adminApi = {
     request<BroadcastItem>(`/api/line/admin/broadcasts/${id}`, opts),
   createBroadcast: (payload: BroadcastInput): Promise<ApiResult<OkBody & { id?: string }>> =>
     request<OkBody & { id?: string }>('/api/line/admin/broadcasts', withBody('POST', payload)),
-  sendBroadcast: (id: string): Promise<ApiResult<OkBody>> =>
-    request<OkBody>(`/api/line/admin/broadcasts/${id}/send`, { method: 'POST' }),
+  sendBroadcast: (id: string): Promise<ApiResult<SendBroadcastBody>> =>
+    request<SendBroadcastBody>(`/api/line/admin/broadcasts/${id}/send`, { method: 'POST' }),
   /** ยกเลิกแบบ soft — API คืน 409 เมื่อสถานะส่งแล้ว/กำลังส่ง */
   cancelBroadcast: (id: string): Promise<ApiResult<OkBody>> =>
     request<OkBody>(`/api/line/admin/broadcasts/${id}`, { method: 'DELETE' }),

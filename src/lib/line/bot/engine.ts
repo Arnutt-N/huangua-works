@@ -7,7 +7,7 @@ import type { LineWebhookEvent, LineMessageEvent, LineFollowEvent, LinePostbackE
 import type { ConversationMode } from '../chat-modes';
 import { matchFaq } from './faq-matcher';
 import { ingestLineMedia, type MediaIngestResult } from '../media-ingest';
-import { csatThankYou, parseCsatPostback, recordCsatResponse } from '../chat/csat';
+import { csatThankYou, parseCsatPostback, recordCsatResponse, resolveCsatRoundTimestamp } from '../chat/csat';
 import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
 import { parseResponseText } from './response-parser';
@@ -631,32 +631,8 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
   const csatData = parseCsatPostback(event.postback.data);
   if (csatData) {
     // § ให้คะแนนห้องของคนกดเท่านั้น — conversationId มาจาก session ของผู้กด
-    // § ผูกกับรอบปิดที่ปุ่มออกให้ (roundRef) — กดปุ่มเก่าหลังเปิด-ปิดรอบใหม่จึงเขียน
-    //   ให้รอบเดิมของปุ่ม ไม่ใช่รอบล่าสุด (ข้อ 10) ปุ่มเดิมไม่มี ref → ใช้ resolvedAt ปัจจุบัน
-    const [conv] = await db
-      .select({ resolvedAt: chatConversations.resolvedAt })
-      .from(chatConversations)
-      .where(eq(chatConversations.id, conversationId))
-      .limit(1);
-    let resolvedAt: Date | null = conv?.resolvedAt ?? null;
-    if (csatData.roundRef) {
-      const parsed = new Date(csatData.roundRef);
-      // § ref ต้อง parse ได้, ไม่อยู่ในอนาคต และไม่ล้ำหน้า resolvedAt ล่าสุดของห้อง
-      //   (= รอบจริงที่ห้องเคยปิด) กันค่าปลอมสร้างแถวขยะให้รอบที่ไม่มีจริง
-      const valid = !Number.isNaN(parsed.getTime())
-        && parsed.getTime() <= Date.now()
-        && (resolvedAt === null || parsed.getTime() <= resolvedAt.getTime());
-      resolvedAt = valid ? parsed : null;
-    } else if (resolvedAt) {
-      // § ปุ่มรุ่นเก่าไม่มี ref — รับเฉพาะเมื่อห้องปิดรอบเดียว (ยังไม่มี CSAT เดิม)
-      //   เดิมผูกกับ resolvedAt ล่าสุดเสมอ กดปุ่มเก่าหลังปิดรอบใหม่จึงลงรอบใหม่ (ข้อ 10)
-      const priorRounds = await db
-        .select({ resolvedAt: chatCsatResponses.resolvedAt })
-        .from(chatCsatResponses)
-        .where(eq(chatCsatResponses.conversationId, conversationId))
-        .limit(1);
-      if (priorRounds.length > 0) resolvedAt = null;
-    }
+    //   ผูกกับรอบปิดที่ปุ่มออกให้ (roundRef); ปุ่มรุ่นเก่าไม่มี ref รับเฉพาะรอบปิดเดียว (ข้อ 10)
+    const resolvedAt = await resolveCsatRoundTimestamp(db, conversationId, csatData.roundRef);
     const recorded = await recordCsatResponse(db, conversationId, csatData.score, resolvedAt);
     // § กดซ้ำไม่ตอบขอบคุณซ้ำ — คะแนนแถวแรกชนะแล้ว thank-you มีในประวัติแล้ว
     if (recorded.kind === 'recorded') {

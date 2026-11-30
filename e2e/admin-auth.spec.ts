@@ -91,6 +91,7 @@ test('remember-me is on by default and controls session lifetime (30d vs 1h)', a
   test.slow();
 
   async function loginAndReadExpiresAt(remember: boolean): Promise<number> {
+    await page.context().clearCookies();
     await page.goto('/admin/login');
     await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
     await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
@@ -115,8 +116,6 @@ test('remember-me is on by default and controls session lifetime (30d vs 1h)', a
     })) as { expiresAt?: number } | null;
     expect(payload?.expiresAt, 'expiresAt claim missing in session JWT').toBeTruthy();
 
-    await logoutViaUserMenu(page);
-    await expect(page).toHaveURL(/\/admin\/login(\?.*)?$/, { timeout: 10_000 });
     return payload!.expiresAt!;
   }
 

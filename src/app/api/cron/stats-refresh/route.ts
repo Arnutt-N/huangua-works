@@ -1,5 +1,5 @@
 /**
- * GET /api/cron/stats-refresh — refresh case_stats_daily (เรียกทุก 00:00)
+ * GET /api/cron/stats-refresh — refresh case_stats_daily (เรียกทุกวัน เวลา 09:00 ตาม DEPLOY.md)
  * คำนวณสถิติรายวันแล้วเก็บเข้า case_stats_daily table
  */
 
@@ -7,12 +7,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { caseStatsDaily } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
-import { sql } from 'drizzle-orm';
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import { requireCron } from '@/lib/cron-auth';
-import { bangkokDateKey } from '@/lib/cases/stats';
-import { isDailySnapshot, BANGKOK_DAY_VERSION } from '@/lib/cases/stats';
+import {
+  BANGKOK_DAY_VERSION,
+  bangkokDateKey,
+  isDailySnapshot,
+  shiftBangkokDateKey,
+  statusCountsFromSnapshot,
+} from '@/lib/cases/stats';
 import { OPEN_STATUSES, type CaseStatus } from '@/lib/cases/state-machine';
+
+const RECONCILE_DAYS = 7;
 
 interface AggregateRow {
   [key: string]: unknown;
@@ -63,7 +69,8 @@ export async function GET(req: NextRequest) {
       (SELECT coalesce(jsonb_object_agg(category_id, c), '{}'::jsonb) FROM cat_counts) AS "byCategory",
       (SELECT count(*)::int FROM cases WHERE created_at >= ${today}::date::timestamp - interval '7 hours'
         AND created_at < (${today}::date + 1)::timestamp - interval '7 hours') AS "dailyArrivals",
-      (SELECT count(*)::int FROM cases WHERE closed_at >= ${today}::date::timestamp - interval '7 hours'
+      (SELECT count(*)::int FROM cases WHERE status = 'closed'
+        AND closed_at >= ${today}::date::timestamp - interval '7 hours'
         AND closed_at < (${today}::date + 1)::timestamp - interval '7 hours') AS "dailyClosures"
   `);
   const row = rows[0];
@@ -126,30 +133,91 @@ export async function GET(req: NextRequest) {
       },
     });
 
-  // § ปิดยอดวันก่อนหน้าเมื่อรันวันใหม่ — เคสที่เข้าหรือปิดหลังรอบเช้าของวันนั้นจะถูกเก็บ
-  //   ให้ครบในยอดสุดท้ายของวันนั้น (ข้อ 6) เขียนเฉพาะแถวที่มี metadata รุ่นใหม่
-  // § แก้เฉพาะยอดรับ/ปิดรายวัน — status/duration/category/dept เป็นยอดสะสมที่บันทึกไว้
-  //   ห้าม re-aggregate จากสถานะปัจจุบันแล้วทับวันก่อน (ข้อ 9)
-  const yesterday = bangkokDateKey(new Date(Date.now() - 24 * 60 * 60 * 1000));
-  const [prev] = await db
-    .select({ id: caseStatsDaily.id, metadata: caseStatsDaily.metadata })
+  // § ปิดยอดย้อนหลังในช่วงจำกัด (RECONCILE_DAYS วัน) — ซ่อมวันที่มีเคสเข้า/ปิดหลังรอบเช้า
+  //   รวมถึงวันที่ cron ขาดหรือแถวเป็นรุ่นเก่า โดยคงค่า aggregate เดิมที่ย้อนคำนวณไม่ได้ (ข้อ 11)
+  //   ใช้ status = 'closed' เช่นเดียวกับยอดวันนี้และยอดสะสม ไม่รวม rejected (ข้อ 12)
+  const reconcileStart = shiftBangkokDateKey(today, -RECONCILE_DAYS);
+  const reconcileEnd = shiftBangkokDateKey(today, -1);
+  const existingRows = await db
+    .select({
+      id: caseStatsDaily.id,
+      date: caseStatsDaily.date,
+      totalReceived: caseStatsDaily.totalReceived,
+      totalClosed: caseStatsDaily.totalClosed,
+      totalRejected: caseStatsDaily.totalRejected,
+      totalInProgress: caseStatsDaily.totalInProgress,
+      metadata: caseStatsDaily.metadata,
+    })
     .from(caseStatsDaily)
-    .where(eq(caseStatsDaily.date, yesterday))
-    .limit(1);
-  if (prev && isDailySnapshot(prev.metadata)) {
-    const prevDaily = await db.execute<{ arrivals: string | number; closures: string | number }>(sql`
+    .where(and(gte(caseStatsDaily.date, reconcileStart), lte(caseStatsDaily.date, reconcileEnd)));
+  const existingByDate = new Map(existingRows.map((r) => [r.date, r]));
+  const nowIso = new Date().toISOString();
+
+  for (let offset = -RECONCILE_DAYS; offset <= -1; offset++) {
+    const dayKey = shiftBangkokDateKey(today, offset);
+    const dayDaily = await db.execute<{ arrivals: string | number; closures: string | number }>(sql`
       SELECT
-        (SELECT count(*)::int FROM cases WHERE created_at >= ${yesterday}::date::timestamp - interval '7 hours'
-          AND created_at < (${yesterday}::date + 1)::timestamp - interval '7 hours') AS arrivals,
-        (SELECT count(*)::int FROM cases WHERE closed_at >= ${yesterday}::date::timestamp - interval '7 hours'
-          AND closed_at < (${yesterday}::date + 1)::timestamp - interval '7 hours') AS closures
+        (SELECT count(*)::int FROM cases WHERE created_at >= ${dayKey}::date::timestamp - interval '7 hours'
+          AND created_at < (${dayKey}::date + 1)::timestamp - interval '7 hours') AS arrivals,
+        (SELECT count(*)::int FROM cases WHERE status = 'closed'
+          AND closed_at >= ${dayKey}::date::timestamp - interval '7 hours'
+          AND closed_at < (${dayKey}::date + 1)::timestamp - interval '7 hours') AS closures
     `);
-    const pd = prevDaily[0];
-    if (pd) {
-      await db.update(caseStatsDaily).set({
-        totalReceived: numberFrom(pd.arrivals),
-        totalClosed: numberFrom(pd.closures),
-      }).where(eq(caseStatsDaily.id, prev.id));
+    const dd = dayDaily[0];
+    if (!dd) continue;
+    const arrivals = numberFrom(dd.arrivals);
+    const closures = numberFrom(dd.closures);
+    const prev = existingByDate.get(dayKey);
+
+    if (!prev) {
+      await db
+        .insert(caseStatsDaily)
+        .values({
+          id: generateId(),
+          date: dayKey,
+          totalReceived: arrivals,
+          totalClosed: closures,
+          totalRejected: 0,
+          totalInProgress: 0,
+          avgResolutionDays: null,
+          byDepartment: {},
+          byCategory: {},
+          metadata: {
+            refreshedAt: nowIso,
+            dayVersion: BANGKOK_DAY_VERSION,
+            backfilled: true,
+            statusCounts: { received: 0, closed: 0, rejected: 0, inProgress: 0 },
+          },
+        })
+        .onConflictDoNothing({ target: caseStatsDaily.date });
+    } else if (isDailySnapshot(prev.metadata)) {
+      await db
+        .update(caseStatsDaily)
+        .set({ totalReceived: arrivals, totalClosed: closures })
+        .where(eq(caseStatsDaily.id, prev.id));
+    } else {
+      const oldMeta = typeof prev.metadata === 'object' && prev.metadata !== null
+        ? (prev.metadata as Record<string, unknown>)
+        : {};
+      const preservedCounts = statusCountsFromSnapshot(prev.metadata) ?? {
+        received: prev.totalReceived,
+        closed: prev.totalClosed,
+        rejected: prev.totalRejected,
+        inProgress: prev.totalInProgress,
+      };
+      await db
+        .update(caseStatsDaily)
+        .set({
+          totalReceived: arrivals,
+          totalClosed: closures,
+          metadata: {
+            ...oldMeta,
+            dayVersion: BANGKOK_DAY_VERSION,
+            reconciledAt: nowIso,
+            statusCounts: preservedCounts,
+          },
+        })
+        .where(eq(caseStatsDaily.id, prev.id));
     }
   }
 

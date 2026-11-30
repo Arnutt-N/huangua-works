@@ -15,7 +15,8 @@ import {
   type CitizenIdentity,
   type IntakeConsentVia,
 } from './citizen-access';
-import { notifyNewCase, type NotifyDelivery } from '../notify';
+import { notifyNewCase } from '../notify';
+import { decideOutcome, readSettlements, unsettledChannels, type DeliveryOutcome } from '../notify/settlement';
 
 // § lease ครอบระหว่างส่ง — ถ้า worker หยุด รอบถัดไป re-claim เมื่อหมดเวลา (กัน stuck 'sending')
 const CLAIM_LEASE_MS = 60_000;
@@ -340,35 +341,32 @@ async function dispatchCaseNotification(caseId: string): Promise<void> {
   await dispatchClaimed(db, claimed);
 }
 
+const OUTCOME_WRITE_ATTEMPTS = 3;
+const OUTCOME_WRITE_BACKOFF_MS = 50;
+
 /**
- * § ตัดสินสถานะแถวจากผลต่อ channel ของ notifyNewCase:
- *   - ทุกช่องทาง sent หรือ skipped (ตั้งใจปิดจาก config) → sent (งานจบ ไม่ต้อง retry)
- *   - มีช่องทาง retryable ที่ยังไม่สำเร็จ → pending + nextAttemptAt (รอ cron re-claim)
- *   - ล้มเหลวถาวรล้วน (4xx) → failed (หยุดพยายาม)
- * ใช้ attempts เป็นเพดานกันวนซ้ำของช่องทางที่พังถาวรแต่ถูก classify ผิด
+ * § ผลจาก provider เกิดขึ้นแล้วและย้อนไม่ได้ — เขียนผลซ้ำด้วย outcome เดิมภายใต้ owner เดิม
+ *   ไม่ใช่เขียน pending จากค่าก่อนส่ง (เดิมทำให้ส่งช่องทางที่สำเร็จแล้วซ้ำ)
+ *   ถ้าเขียนไม่ได้เลย แถวค้าง 'sending' จน lease หมดแล้วถูก re-claim: provider ที่รับไปแล้วอาจถูกเรียกซ้ำ
+ *   นี่คือนโยบาย at-least-once ที่ยอมรับเมื่อ DB ล้มต่อเนื่องหลังส่ง — คืน 'unknown' ให้ผู้เรียกนับเป็นงานค้าง
  */
-function outcomeFromDeliveries(deliveries: NotifyDelivery[], alreadySent: string[]): {
-  status: 'sent' | 'failed' | 'pending';
-  error?: string;
-  retry: boolean;
-  sentChannels: string[];
-} {
-  const sentChannels = new Set(alreadySent);
-  const retryable: string[] = [];
-  const hardFailures: string[] = [];
-  for (const d of deliveries) {
-    if (d.status === 'sent' || d.status === 'skipped') sentChannels.add(d.channel);
-    else if (d.retryable) retryable.push(`${d.channel}: ${d.error ?? 'retryable'}`);
-    else hardFailures.push(`${d.channel}: ${d.error ?? 'failed'}`);
+async function persistOutcome(
+  db: Awaited<ReturnType<typeof getDb>>,
+  row: typeof caseNotifications.$inferSelect,
+  outcome: DeliveryOutcome,
+): Promise<'sent' | 'failed' | 'pending' | 'lost-ownership' | 'unknown'> {
+  for (let attempt = 1; attempt <= OUTCOME_WRITE_ATTEMPTS; attempt++) {
+    try {
+      return (await markNotification(db, row.id, row.leaseOwner, outcome, row.attempts + 1)) ?? 'lost-ownership';
+    } catch (error) {
+      if (attempt === OUTCOME_WRITE_ATTEMPTS) {
+        console.error('[notify] outcome write failed after provider call', { id: row.id, error });
+        return 'unknown';
+      }
+      await new Promise((resolve) => setTimeout(resolve, OUTCOME_WRITE_BACKOFF_MS * attempt));
+    }
   }
-  // § ยังมีช่องทาง retryable ที่ไม่สำเร็จ → pending รอ cron re-claim เฉพาะช่องที่ค้าง (ข้อ 1)
-  if (retryable.length > 0) {
-    return { status: 'pending', retry: true, error: retryable.join('; '), sentChannels: [...sentChannels] };
-  }
-  if (hardFailures.length > 0) {
-    return { status: 'failed', retry: false, error: hardFailures.join('; '), sentChannels: [...sentChannels] };
-  }
-  return { status: 'sent', retry: false, sentChannels: [...sentChannels] };
+  return 'unknown';
 }
 
 async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typeof caseNotifications.$inferSelect)[]): Promise<{
@@ -385,27 +383,34 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
       tally.skipped++;
       continue;
     }
-    const alreadySent = row.sentChannels ?? [];
-    const remaining = (['telegram', 'discord'] as const).filter((c) => !alreadySent.includes(c));
+    const settled = readSettlements(row.sentChannels);
+    const remaining = unsettledChannels(settled);
+    let outcome: DeliveryOutcome;
     try {
-      const deliveries = await notifyNewCase({
-        trackingCode: row.trackingCode,
-        title: row.title,
-        categoryName: row.categoryName,
-        channel: row.channel as 'web' | 'line',
-        location: row.location ?? undefined,
-      }, remaining);
-      const outcome = outcomeFromDeliveries(deliveries, alreadySent);
-      // § เขียนผลเฉพาะเมื่อยังเป็นเจ้าของ lease — ถ้าไม่ใช่ ห้ามทับ tally (ข้อ 2)
-      const written = await markNotification(db, row.id, row.leaseOwner, outcome.status, outcome.error, outcome.retry, outcome.sentChannels, row.attempts + 1);
-      if (!written) { tally.skipped++; continue; }
-      tally[outcome.status]++;
+      const deliveries = remaining.length === 0
+        ? []
+        : await notifyNewCase({
+            trackingCode: row.trackingCode,
+            title: row.title,
+            categoryName: row.categoryName,
+            channel: row.channel as 'web' | 'line',
+            location: row.location ?? undefined,
+          }, remaining);
+      outcome = decideOutcome(settled, remaining, deliveries);
     } catch (error) {
-      // § notifyNewCase ไม่ควร throw — แต่ถ้ามี (ของใหม่ในอนาคต) ถือเป็น retryable
-      // เพราะเรื่อง commit ไปแล้ว งานไม่ควรหายไปจากคิว
-      await markNotification(db, row.id, row.leaseOwner, 'pending', error instanceof Error ? error.message : String(error), true, alreadySent, row.attempts + 1);
-      tally.pending++;
+      // § notifyNewCase ไม่ควร throw — ถ้าเกิด provider ยังไม่ถูกเรียกอย่างน่าเชื่อถือ ถือเป็น retryable
+      outcome = {
+        status: 'pending',
+        retry: true,
+        error: error instanceof Error ? error.message : String(error),
+        settlements: settled,
+      };
     }
+    // § นับจากสถานะที่เขียนจริง (หลังบังคับเพดานรอบ) — ไม่ใช่จาก outcome ก่อนเขียน
+    const written = await persistOutcome(db, row, outcome);
+    if (written === 'lost-ownership') tally.skipped++;
+    else if (written === 'unknown') tally.pending++;
+    else tally[written]++;
   }
   return tally;
 }
@@ -427,36 +432,34 @@ async function renewNotificationLease(
   return rows.length > 0;
 }
 
+/** § คืนสถานะที่เขียนจริง หรือ null เมื่อเสีย ownership (ไม่มีแถวที่ตรง owner) */
 async function markNotification(
   db: Awaited<ReturnType<typeof getDb>>,
   id: string,
   owner: string | null,
-  status: 'sent' | 'failed' | 'pending',
-  error?: string,
-  retry = false,
-  sentChannels: string[] = [],
-  nextAttempts?: number,
-): Promise<boolean> {
+  outcome: DeliveryOutcome,
+  nextAttempts: number,
+): Promise<'sent' | 'failed' | 'pending' | null> {
   const now = new Date();
   // § ครบเพดานรอบแล้วแต่ไม่สำเร็จ → terminal failed แทน pending วนไม่จบ (ข้อ 1)
-  const exhausted = retry && nextAttempts !== undefined && nextAttempts >= MAX_NOTIFY_ATTEMPTS;
-  const finalStatus = exhausted ? 'failed' : status;
+  const exhausted = outcome.retry && nextAttempts >= MAX_NOTIFY_ATTEMPTS;
+  const finalStatus = exhausted ? 'failed' : outcome.status;
   const rows = await db.update(caseNotifications).set({
     status: finalStatus,
-    attempts: nextAttempts ?? sql`${caseNotifications.attempts} + 1`,
-    lastError: error?.slice(0, 500) ?? null,
-    sentChannels,
+    attempts: nextAttempts,
+    lastError: outcome.error?.slice(0, 500) ?? null,
+    sentChannels: outcome.settlements,
     // § ปล่อย lease เสมอ; ถ้า retry ตั้งรอบลองใหม่ให้ครบ delay แล้ว cron re-claim
     leaseOwner: null,
     claimedUntil: null,
-    nextAttemptAt: retry && !exhausted ? new Date(now.getTime() + RETRY_DELAY_MS) : null,
+    nextAttemptAt: outcome.retry && !exhausted ? new Date(now.getTime() + RETRY_DELAY_MS) : null,
     updatedAt: now,
   }).where(and(
     eq(caseNotifications.id, id),
     // § เขียนผลเฉพาะ worker ที่ยังถือ lease (owner เดิม) — คนที่ถูก re-claim แล้วห้ามทับ
     owner === null ? isNull(caseNotifications.leaseOwner) : eq(caseNotifications.leaseOwner, owner),
   )).returning({ id: caseNotifications.id });
-  return rows.length > 0;
+  return rows.length > 0 ? finalStatus : null;
 }
 
 /**

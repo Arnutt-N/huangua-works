@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it, test } from 'vitest';
 import { closeDb, getDb } from '@/lib/db';
 import { cases, caseStatsDaily } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
-import { bangkokDateKey, statusCountsFromSnapshot, totalCasesFromSnapshot } from '@/lib/cases/stats';
+import { bangkokDateKey, isDailySnapshot, shiftBangkokDateKey, statusCountsFromSnapshot, totalCasesFromSnapshot } from '@/lib/cases/stats';
 import { GET } from './route';
 
 /**
@@ -90,7 +90,8 @@ describe('cron/stats-refresh · มาตรฐานสถานะ', () => {
         SELECT
           count(*) FILTER (WHERE created_at >= ${`${today} 00:00:00`}::timestamp - interval '7 hours'
                              AND created_at < ${`${today} 00:00:00`}::timestamp + interval '17 hours')::int AS arrivals,
-          count(*) FILTER (WHERE closed_at >= ${`${today} 00:00:00`}::timestamp - interval '7 hours'
+          count(*) FILTER (WHERE status = 'closed'
+                             AND closed_at >= ${`${today} 00:00:00`}::timestamp - interval '7 hours'
                              AND closed_at < ${`${today} 00:00:00`}::timestamp + interval '17 hours')::int AS closures
         FROM cases
       `,
@@ -215,5 +216,90 @@ describe('cron/stats-refresh · มาตรฐานสถานะ', () => {
     expect(totalCasesFromSnapshot(snapshot!.metadata)).toBe(body.stats.totalCases);
     if (snapshot) createdSnapshotIds.push(snapshot.id);
     createdSnapshotDate = today;
+  });
+
+  test('กราฟปิดสำเร็จ (dailyClosures) นับเฉพาะ status=closed ไม่รวม rejected/done และ reconcile วันย้อนหลัง', async () => {
+    const db = await getDb();
+    const secret = process.env.CRON_SECRET;
+    const today = bangkokDateKey(new Date());
+    const twoDaysAgo = shiftBangkokDateKey(today, -2);
+    // เวลา 12:00 น. กรุงเทพ (05:00 UTC) ของเมื่อวานซืน
+    const noonTwoDaysAgo = new Date(Date.parse(`${twoDaysAgo}T05:00:00Z`));
+    const createdIds: string[] = [];
+    const oldRowExisted = (await db.select({ id: caseStatsDaily.id }).from(caseStatsDaily).where(eq(caseStatsDaily.date, twoDaysAgo))).length > 0;
+
+    try {
+      const closedId = generateId();
+      const doneId = generateId();
+      const rejectedId = generateId();
+      createdIds.push(closedId, doneId, rejectedId);
+      await db.insert(cases).values([
+        {
+          id: closedId,
+          status: 'closed',
+          title: `it-stats-closed-${RUN}`,
+          description: 'ข้อมูลสมมติ',
+          location: '',
+          categoryId: `it-stats-cat-${RUN}`,
+          submittedBy: `it-stats-user-${RUN}`,
+          createdAt: noonTwoDaysAgo,
+          updatedAt: noonTwoDaysAgo,
+          closedAt: noonTwoDaysAgo,
+        },
+        {
+          id: doneId,
+          status: 'done',
+          title: `it-stats-done-${RUN}`,
+          description: 'ข้อมูลสมมติ',
+          location: '',
+          categoryId: `it-stats-cat-${RUN}`,
+          submittedBy: `it-stats-user-${RUN}`,
+          createdAt: noonTwoDaysAgo,
+          updatedAt: noonTwoDaysAgo,
+          closedAt: noonTwoDaysAgo,
+        },
+        {
+          id: rejectedId,
+          status: 'rejected',
+          title: `it-stats-rej-${RUN}`,
+          description: 'ข้อมูลสมมติ',
+          location: '',
+          categoryId: `it-stats-cat-${RUN}`,
+          submittedBy: `it-stats-user-${RUN}`,
+          createdAt: noonTwoDaysAgo,
+          updatedAt: noonTwoDaysAgo,
+          closedAt: noonTwoDaysAgo,
+        },
+      ]);
+
+      const expected = await db.execute<{ arrivals: number; closures: number }>(sql`
+        SELECT
+          count(*) FILTER (WHERE created_at >= ${`${twoDaysAgo} 00:00:00`}::timestamp - interval '7 hours'
+                             AND created_at < ${`${twoDaysAgo} 00:00:00`}::timestamp + interval '17 hours')::int AS arrivals,
+          count(*) FILTER (WHERE status = 'closed'
+                             AND closed_at >= ${`${twoDaysAgo} 00:00:00`}::timestamp - interval '7 hours'
+                             AND closed_at < ${`${twoDaysAgo} 00:00:00`}::timestamp + interval '17 hours')::int AS closures
+        FROM cases
+      `);
+      const exp = expected[0]!;
+
+      const res = await GET(
+        new NextRequest('http://localhost/api/cron/stats-refresh', {
+          headers: { authorization: `Bearer ${secret}` },
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const [reconciled] = await db.select().from(caseStatsDaily).where(eq(caseStatsDaily.date, twoDaysAgo));
+      expect(reconciled).toBeDefined();
+      expect(isDailySnapshot(reconciled!.metadata)).toBe(true);
+      expect(reconciled!.totalReceived).toBe(Number(exp.arrivals));
+      expect(reconciled!.totalClosed).toBe(Number(exp.closures));
+      // ต้องนับเฉพาะ closed (1 เรื่องจากชุดนี้) ไม่ใช่ done + rejected (3 เรื่อง)
+      expect(reconciled!.totalClosed).toBeLessThan(reconciled!.totalReceived);
+    } finally {
+      if (createdIds.length > 0) await db.delete(cases).where(inArray(cases.id, createdIds));
+      if (!oldRowExisted) await db.delete(caseStatsDaily).where(eq(caseStatsDaily.date, twoDaysAgo));
+    }
   });
 });

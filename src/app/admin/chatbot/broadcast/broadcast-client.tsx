@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import type { BroadcastItem } from '@/app/admin/_lib/admin-api';
 import { adminApi } from '@/app/admin/_lib/admin-api';
+import { formatSendBroadcastFeedback } from './send-feedback';
 import { useResource } from '@/app/admin/_lib/use-resource';
 import {
   Plus,
@@ -188,7 +189,7 @@ export function BroadcastClient() {
     });
     if (!ok) return;
     // server คืน 409 { error: 'ส่งแล้วหรือกำลังส่ง' } / 404 / 502 เมื่อส่งไม่สำเร็จ - mutate โชว์ข้อความนั้น
-    await mutate(() => adminApi.sendBroadcast(item.id), 'ส่งประกาศสำเร็จ');
+    await mutate(() => adminApi.sendBroadcast(item.id), formatSendBroadcastFeedback);
   }
 
   async function handleCancel() {

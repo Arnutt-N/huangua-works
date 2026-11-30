@@ -41,7 +41,13 @@ function buildModeUpdates(to: ConversationMode, opts: ChangeModeOptions, now: Da
     mode: to,
     updatedAt: now,
     ...(to === 'human_active' ? { assignedAdminId: opts.actorAdminId, assignedAt: now } : {}),
-    ...(to === 'resolved' ? { resolvedAt: now } : {}),
+    ...(to === 'resolved'
+      ? {
+          resolvedAt: now,
+          // § นับจำนวนรอบที่ห้องถูกปิดจริง — ปุ่ม CSAT รุ่นเก่าไม่มี roundRef จึงรับเฉพาะรอบแรก (resolvedCount <= 1)
+          metadata: sql`jsonb_set(coalesce(${chatConversations.metadata}, '{}'::jsonb), '{resolvedCount}', to_jsonb(coalesce((${chatConversations.metadata}->>'resolvedCount')::int, CASE WHEN ${chatConversations.resolvedAt} IS NOT NULL THEN 1 ELSE 0 END) + 1))`,
+        }
+      : {}),
     // § ประทับเวลาเริ่มรอคิวใน metadata ครั้งเดียวตอนเข้า waiting — SLA อ่านจากค่านี้
     // ไม่ใช้ updatedAt เพราะขยับทุกข้อความ ใช้ UPDATE เดียวกับ claim ไม่เพิ่ม write
     // ส่ง ISO string (ไม่ใช่ Date) — postgresjs bind Date ใน to_jsonb($::timestamptz) ไม่ได้ (พิสูจน์ด้วย proof script แล้ว)

@@ -151,6 +151,42 @@ export function csatThankYou(score: number): string {
 }
 
 /**
+ * § หา timestamp รอบปิดสำหรับบันทึก CSAT — ปุ่มใหม่ใช้ roundRef ที่ไม่ล้ำหน้า resolvedAt ล่าสุด
+ *   ปุ่มรุ่นเก่าไม่มี roundRef รับเฉพาะห้องที่ปิดรอบเดียว (resolvedCount <= 1) และยังไม่มี CSAT เดิม
+ */
+export async function resolveCsatRoundTimestamp(
+  db: DbOrTx,
+  conversationId: string,
+  roundRef?: string,
+): Promise<Date | null> {
+  const [conv] = await db
+    .select({ resolvedAt: chatConversations.resolvedAt, metadata: chatConversations.metadata })
+    .from(chatConversations)
+    .where(eq(chatConversations.id, conversationId))
+    .limit(1);
+  const latest = conv?.resolvedAt ?? null;
+  if (roundRef) {
+    const parsed = new Date(roundRef);
+    const valid = !Number.isNaN(parsed.getTime())
+      && parsed.getTime() <= Date.now()
+      && (latest === null || parsed.getTime() <= latest.getTime());
+    return valid ? parsed : null;
+  }
+  if (!latest) return null;
+  const meta = (conv?.metadata ?? null) as { resolvedCount?: unknown } | null;
+  const resolvedCount = typeof meta?.resolvedCount === 'number' ? meta.resolvedCount : null;
+  if (resolvedCount !== null && resolvedCount > 1) return null;
+  // § ปุ่มเก่าที่ไม่มี ref ผูกเฉพาะห้องที่ยังไม่มี CSAT เดิม — ถ้ามีแถวเดิมแล้ว (รอบเดิมซ้ำ หรือผูกรอบอื่น
+  //   ซึ่งเป็นหลักฐานว่าปิดหลายรอบในห้องประวัติที่ไม่มี resolvedCount) ห้ามผูกรอบล่าสุด
+  const priorRounds = await db
+    .select({ resolvedAt: chatCsatResponses.resolvedAt })
+    .from(chatCsatResponses)
+    .where(eq(chatCsatResponses.conversationId, conversationId))
+    .limit(1);
+  return priorRounds.length === 0 ? latest : null;
+}
+
+/**
  * ดึง raw LINE id ของห้องจาก DB — push ต้องใช้ id จริง ไม่ใช่ placeholder
  * (ปลายทาง push คือ LINE user ของห้องนี้ ไม่เกี่ยวกับ user ที่กดปุ่ม)
  */

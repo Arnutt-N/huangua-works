@@ -244,4 +244,144 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
     const [row] = await db.select().from(chatBroadcasts).where(eq(chatBroadcasts.id, broadcastId));
     expect(row?.leaseOwner).toBe('stolen-owner');
   });
+
+  it('batch accepted จากก่อน migration 0047 (resolvedCount=null) → resume ได้ยอดประมาณพร้อมหมายเหตุ', async () => {
+    const db = await getDb();
+    const u1 = generateId();
+    const u2 = generateId();
+    createdUserIds.push(u1, u2);
+    await db.insert(lineUsers).values([
+      { id: u1, lineUserIdHash: `leg-1-${u1}`, lineUserIdEnc: 'U-leg-1' },
+      { id: u2, lineUserIdHash: `leg-2-${u2}`, lineUserIdEnc: 'U-leg-2' },
+    ]);
+    const broadcastId = generateId();
+    createdBroadcastIds.push(broadcastId);
+    await db.insert(chatBroadcasts).values({
+      id: broadcastId,
+      content: [],
+      status: 'scheduled',
+      target: { kind: 'line_user_ids', ids: [u1, u2] },
+    });
+    await db.insert(chatBroadcastBatches).values({
+      id: generateId(),
+      broadcastId,
+      batchIndex: 0,
+      recipientIds: [u1, u2],
+      recipientHashes: ['h1', 'h2'],
+      retryKey: broadcastRetryKey(broadcastId, ['U-leg-1', 'U-leg-2']),
+      status: 'accepted',
+      resolvedCount: null,
+    });
+    multicastMock.mockReset();
+
+    const outcome = await sendBroadcast(broadcastId);
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
+    const [row] = await db.select().from(chatBroadcasts).where(eq(chatBroadcasts.id, broadcastId));
+    expect(row?.errorMessage).toContain('0047');
+  });
+
+  it('409 replay หลังรายชื่อลดลง → ใช้ resolvedCount จากคำขอแรกที่ส่ง', async () => {
+    const db = await getDb();
+    const u1 = generateId();
+    const u2 = generateId();
+    createdUserIds.push(u1);
+    await db.insert(lineUsers).values({ id: u1, lineUserIdHash: `rep-1-${u1}`, lineUserIdEnc: 'U-rep-1' });
+    const broadcastId = generateId();
+    createdBroadcastIds.push(broadcastId);
+    await db.insert(chatBroadcasts).values({
+      id: broadcastId,
+      content: [],
+      status: 'scheduled',
+      target: { kind: 'line_user_ids', ids: [u1, u2] },
+    });
+    await db.insert(chatBroadcastBatches).values({
+      id: generateId(),
+      broadcastId,
+      batchIndex: 0,
+      recipientIds: [u1, u2],
+      recipientHashes: ['h1', 'h2'],
+      retryKey: broadcastRetryKey(broadcastId, ['U-rep-1', 'U-rep-2']),
+      status: 'pending',
+      resolvedCount: 2,
+    });
+    multicastMock.mockReset();
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast(broadcastId);
+
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
+  });
+
+  it('ผู้รับหายก่อนเตรียม batch → total นับเป้าหมายเดิม และบันทึกเหตุผลใน failed recipients', async () => {
+    const db = await getDb();
+    const u1 = generateId();
+    const missing = generateId();
+    createdUserIds.push(u1);
+    await db.insert(lineUsers).values({ id: u1, lineUserIdHash: `miss-${u1}`, lineUserIdEnc: 'U-miss-1' });
+    const broadcastId = generateId();
+    createdBroadcastIds.push(broadcastId);
+    await db.insert(chatBroadcasts).values({
+      id: broadcastId,
+      content: [],
+      status: 'scheduled',
+      target: { kind: 'line_user_ids', ids: [u1, missing] },
+    });
+    multicastMock.mockReset();
+    multicastMock.mockResolvedValueOnce({ replayed: false });
+
+    const outcome = await sendBroadcast(broadcastId);
+
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 1, failedCount: 1 });
+    const failed = await db.select().from(chatBroadcastFailedRecipients).where(eq(chatBroadcastFailedRecipients.broadcastId, broadcastId));
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.lastError).toContain('ไม่พบผู้รับ');
+  });
+
+  it('stale worker กลับมาพร้อม 400 หลัง worker ใหม่ปิดงานแล้ว → batch คง accepted และ broadcast คง sent', async () => {
+    const db = await getDb();
+    const u1 = generateId();
+    createdUserIds.push(u1);
+    await db.insert(lineUsers).values({ id: u1, lineUserIdHash: `race-${u1}`, lineUserIdEnc: 'U-race-1' });
+    const broadcastId = generateId();
+    createdBroadcastIds.push(broadcastId);
+    await db.insert(chatBroadcasts).values({
+      id: broadcastId,
+      content: [],
+      status: 'scheduled',
+      target: { kind: 'line_user_ids', ids: [u1] },
+    });
+
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((r) => { releaseStale = r; });
+    let markEntered!: () => void;
+    const entered = new Promise<void>((r) => { markEntered = r; });
+    multicastMock.mockReset();
+    multicastMock
+      .mockImplementationOnce(async () => {
+        markEntered();
+        await staleGate;
+        throw new LineApiErrorMock('/message/multicast', 400, 'stale 400');
+      })
+      .mockResolvedValueOnce({ replayed: false });
+
+    const stalePromise = sendBroadcast(broadcastId);
+    await entered;
+
+    // จำลอง lease takeover: คืนสถานะ scheduled แล้วให้ worker ใหม่ส่งจนเสร็จ
+    await db.update(chatBroadcasts).set({ status: 'scheduled', leaseOwner: null }).where(eq(chatBroadcasts.id, broadcastId));
+    const freshOutcome = await sendBroadcast(broadcastId);
+    expect(freshOutcome).toMatchObject({ kind: 'sent', successCount: 1 });
+
+    releaseStale();
+    const staleOutcome = await stalePromise;
+    expect(staleOutcome.kind).toBe('skipped-not-claimable');
+
+    const [row] = await db.select().from(chatBroadcasts).where(eq(chatBroadcasts.id, broadcastId));
+    expect(row?.status).toBe('sent');
+    const [batch] = await db.select().from(chatBroadcastBatches).where(eq(chatBroadcastBatches.broadcastId, broadcastId));
+    expect(batch?.status).toBe('accepted');
+    expect(batch?.lastError).toBeNull();
+  });
 });

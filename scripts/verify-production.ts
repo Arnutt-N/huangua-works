@@ -6,6 +6,7 @@ import { cases, users } from '../src/lib/db/schema';
 import { validateEnv } from './verify-env';
 import { probeProvider } from '../src/lib/system/probe';
 import { getLiffId } from '../src/lib/liff/config';
+import { runCronPreflight } from '../src/lib/system/cron-preflight';
 
 // โหลด .env.local ก่อน แล้ว fallback เป็น .env
 config({ path: '.env.local', override: false });
@@ -162,50 +163,21 @@ async function main() {
     console.log('  [FAIL] ไม่พบ CRON_SECRET ในระบบ');
     criticalFailure = true;
   } else {
-    try {
-      // 7.1 ยิงเฉพาะ /api/cron/ping?health=1 ด้วย Bearer Token จริง (health ล้วน ไม่เรียก worker/ส่งข้อความ)
-      const pingRes = await fetchWithTimeout(`${baseUrl}/api/cron/ping?health=1`, {
-        headers: { Authorization: `Bearer ${cronSecret}` },
-      });
-
-      if (pingRes.status === 200) {
-        console.log('  [PASS] /api/cron/ping?health=1 - ตอบสนอง 200 OK (ยืนยัน Bearer CRON_SECRET สำเร็จ)');
-
-        // 7.2 ตรวจสอบอีก 7 mutating endpoints แบบ Unauthenticated (ต้องได้ 401 Unauthorized)
-        const mutatingCronJobs = [
-          'close-stale',
-          'cleanup-hashes',
-          'cleanup-audit-logs',
-          'stats-refresh',
-          'broadcast-send',
-          'rich-menu-display',
-          'case-notifications',
-        ];
-
-        let cronGuardOk = true;
-        for (const job of mutatingCronJobs) {
-          const res = await fetchWithTimeout(`${baseUrl}/api/cron/${job}`);
-          if (res.status === 401) {
-            console.log(`  [PASS] /api/cron/${job} - ได้รับ 401 Unauthorized (Security Guard ทำงานถูกต้อง ไม่แตะข้อมูล)`);
-          } else {
-            console.log(`  [WARN] /api/cron/${job} - คาดหวัง 401 แต่ได้รับสถานะ ${res.status}`);
-            cronGuardOk = false;
-          }
-        }
-        if (cronGuardOk) {
-          console.log('  [PASS] Cron Security Guard: ปลอดภัยและพร้อมผูกกับ cron-job.org');
-        } else {
-          // § ผลไม่ตรงคาดในโหมด deploy gate ต้องทำให้ผ่านไม่ได้ (ข้อ 4)
-          criticalFailure = true;
-        }
-      } else {
-        console.log(`  [WARN] /api/cron/ping ตอบสถานะ ${pingRes.status} (ตรวจสอบ CRON_SECRET หรือ URL)`);
-        criticalFailure = true;
-      }
-    } catch {
-      console.log(
-        `  [INFO] เว็บเซิร์ฟเวอร์ (${baseUrl}) ยังไม่ได้เปิดขณะนี้ - ข้ามการทดสอบ Cron HTTP Endpoints (รันหลังเว็บเปิดทำงาน)`,
-      );
+    // § ping?health=1 ใช้ Bearer จริงแต่เป็น health ล้วน (ไม่เรียก worker); ที่เหลือยิงแบบไม่มี token ต้องได้ 401
+    //   route ที่ไม่ตอบ (exception/timeout) ล้มทั้งงาน ยกเว้น --dev ที่ระบุ SKIPPED ชัดเจน
+    const cron = await runCronPreflight({
+      baseUrl,
+      cronSecret,
+      devMode: isDevMode,
+      fetcher: (url, init) => fetchWithTimeout(url, init),
+    });
+    const tag = { pass: '[PASS]', fail: '[FAIL]', skipped: '[SKIPPED]' } as const;
+    for (const r of cron.routes) console.log(`  ${tag[r.status]} ${r.route} - ${r.detail}`);
+    if (cron.failed) criticalFailure = true;
+    else if (cron.routes.some((r) => r.status === 'skipped')) {
+      console.log('  [WARN] ข้ามบาง route (โหมด dev) - ผลนี้ไม่ยืนยันความพร้อมของ Cron Endpoints');
+    } else {
+      console.log('  [PASS] Cron Security Guard: ปลอดภัยและพร้อมผูกกับ cron-job.org');
     }
   }
 
