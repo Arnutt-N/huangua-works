@@ -22,7 +22,14 @@ import { processCaseFlow, type CaseFlowState } from './case-flow';
 import { createRecordingTransport } from '../conversation/recording-transport';
 import type { LineWebhookEvent } from '../types';
 import { runEventEffects } from './engine';
-import { commitEffects, markDone, renewLease, type WebhookEventRow } from '../webhook-events';
+import {
+  BarrierDeferred,
+  claimNextWebhookEvent,
+  commitEffects,
+  markDone,
+  renewLease,
+  type WebhookEventRow,
+} from '../webhook-events';
 
 // § ต้องมี docker compose up -d postgres redis up-redis + .env.local ก่อนรัน
 vi.setConfig({ testTimeout: 30_000 });
@@ -62,6 +69,7 @@ afterAll(async () => {
   await db.delete(chatFaq).where(eq(chatFaq.id, FAQ_ID));
   await db.delete(categories).where(eq(categories.id, CATEGORY_ID));
   await db.delete(lineWebhookEvents).where(eq(lineWebhookEvents.id, EVENT_ID));
+  await db.delete(lineWebhookEvents).where(eq(lineWebhookEvents.id, `evt-lease-${RUN}`));
   await closeDb();
 });
 
@@ -224,6 +232,42 @@ describe('issue #229 · effects transaction boundary', () => {
 
     expect(called).toBe(false);
     expect(outcome?.replies).toEqual([]);
+  });
+
+  test('lease หมดแล้ว worker เก่ายัง alive → claim ใหม่ได้ owner คนใหม่; worker เก่าเขียนสถานะ/lease ไม่ได้ (issue #229 -medium2)', async () => {
+    const db = await getDb();
+    const STALE = `stale-${RUN}`;
+    const FRESH = `fresh-${RUN}`;
+    const LEASE_ID = `evt-lease-${RUN}`;
+    await db.insert(lineWebhookEvents).values({
+      id: LEASE_ID,
+      dedupKey: `w:${LEASE_ID}`,
+      eventType: 'message',
+      lineUserIdHash: USER_HASH,
+      eventTimestamp: RUN % 100_000,
+      payload: {},
+      status: 'processing',
+      leaseUntil: new Date(Date.now() - 1000), // หมด lease — worker เก่ายังไม่ตาย
+      leaseOwner: STALE,
+      attempts: 1,
+      updatedAt: new Date(Date.now() - 5000), // พ้น backoff 2^attempts=2s แล้ว claim ถึงได้
+    });
+
+    // § worker ใหม่ claim ได้ (owner สลับ) — reclaim ตาม lease ไม่ใช่ตาม worker ยังมีชีวิต
+    const [reclaimed] = await claimNextWebhookEvent(1);
+    expect(reclaimed).toBeDefined();
+    expect(reclaimed!.id).toBe(LEASE_ID);
+    expect(reclaimed!.leaseOwner).not.toBe(STALE);
+
+    // § worker เก่า (ถือ owner ตัวเดิมในมือ) ต่ออายุ/markDone ไม่ได้ — ห้ามทับ worker ใหม่
+    expect(await renewLease(LEASE_ID, STALE)).toBe(false);
+    expect(await markDone(LEASE_ID, STALE)).toBe(false);
+    const [after] = await db.select({
+      status: lineWebhookEvents.status,
+      leaseOwner: lineWebhookEvents.leaseOwner,
+    }).from(lineWebhookEvents).where(eq(lineWebhookEvents.id, LEASE_ID)).limit(1);
+    expect(after?.status).toBe('processing'); // ยังไม่จบ — FRESH ยังทำงานอยู่
+    expect(after?.leaseOwner).toBe(reclaimed!.leaseOwner); // owner เป็นของ worker ใหม่
   });
 
   test('markDone/renewLease ต้องตรง owner ของ claim', async () => {

@@ -77,6 +77,15 @@ describe('createRecordingTransport (adapter เทสต์)', () => {
     expect(t.calls.filter((c) => c.kind === 'push')).toHaveLength(2);
   });
 
+  it('failNextReply ทำให้ reply ครั้งถัดไป throw ครั้งเดียว แต่ยังบันทึก call', async () => {
+    const t = createRecordingTransport();
+    t.failNextReply();
+
+    await expect(t.reply('rt', TEXT)).rejects.toThrow('reply ล้มเหลว (จำลอง)');
+    await expect(t.reply('rt', TEXT)).resolves.toBeUndefined();
+    expect(t.calls.filter((c) => c.kind === 'reply')).toHaveLength(2);
+  });
+
   it('getProfile คืนค่าที่ตั้งด้วย setProfile (default null)', async () => {
     const t = createRecordingTransport();
     expect(await t.getProfile('U1')).toBeNull();

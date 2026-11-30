@@ -182,6 +182,59 @@ describe('durable LINE webhook events · integration', () => {
       && c.messages.some((m) => m.type === 'text' && m.text === 'ตอบแล้ว'))).toHaveLength(1);
   });
 
+  test('reply ล้มหลัง effects commit → recovery ส่ง stored reply ครั้งเดียว ไม่ทำ effects ซ้ำ (issue #229 -low)', async () => {
+    const event = messageEvent('U-replyfail', 30);
+    const { id } = await enqueueWebhookEvent(event);
+    OWNED_EVENT_IDS.push(id!);
+    const db = await getDb();
+    await db.update(lineWebhookEvents)
+      .set({ status: 'processing', leaseUntil: new Date(Date.now() + 60_000), attempts: 1 })
+      .where(eq(lineWebhookEvents.id, id!));
+    const [claimed] = await db.select().from(lineWebhookEvents).where(eq(lineWebhookEvents.id, id!)).limit(1);
+    const replies = [{ type: 'text' as const, text: 'ตอบหลัง commit' }];
+
+    // commit effects ให้สำเร็จก่อน — นี่คือสถานะหลัง commit ที่ reply ยังไม่ส่ง
+    await db.transaction(async (tx) => {
+      const result = await commitEffects(tx, claimed as never, async () => ({ replies }));
+      expect(result?.replies).toEqual(replies);
+    });
+
+    // § หมด lease + พ้น backoff → recovery หยิบ retry — reply ล้มทันที (reply token หมดอายุ)
+    await db.update(lineWebhookEvents)
+      .set({
+        leaseUntil: new Date(Date.now() - 1000),
+        updatedAt: new Date(Date.now() - 5000),
+      })
+      .where(eq(lineWebhookEvents.id, id!));
+    const first = createRecordingTransport();
+    first.failNextReply();
+    await processWebhookEvents(50, first);
+
+    // § reply ล้มหลัง commit → markFailed คืน pending เก็บ effectsCommittedAt + pendingReplies ไว้
+    const afterFail = await rowOf(id!);
+    expect(afterFail.status).toBe('pending');
+    expect(afterFail.effectsCommittedAt).not.toBeNull();
+    expect(afterFail.pendingReplies).toEqual(replies);
+    expect(first.calls.filter((c) => c.kind === 'reply')).toHaveLength(1);
+
+    // § recovery คราวถัดไป — reply สำเร็จ ส่ง stored reply เพียงครั้งเดียว (ไม่ทำ effects ซ้ำ)
+    await db.update(lineWebhookEvents)
+      .set({
+        leaseUntil: new Date(Date.now() - 1000),
+        updatedAt: new Date(Date.now() - 5000),
+      })
+      .where(eq(lineWebhookEvents.id, id!));
+    const second = createRecordingTransport();
+    const outcome = await processWebhookEvents(50, second);
+    expect(outcome.done).toBeGreaterThanOrEqual(1);
+
+    const after = await rowOf(id!);
+    expect(after.status).toBe('done');
+    expect(after.pendingReplies).toBeNull();
+    expect(second.calls.filter((c) => c.kind === 'reply'
+      && c.messages.some((m) => m.type === 'text' && m.text === 'ตอบหลัง commit'))).toHaveLength(1);
+  });
+
   test('barrier: message กับ postback ของ user เดียว — ตัวหลังรอจนตัวแรก commit', async () => {
     const db = await getDb();
     const hash = `barrier-user-${Date.now()}`;
