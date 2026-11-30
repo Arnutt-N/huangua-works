@@ -176,12 +176,16 @@ export async function resolveCsatRoundTimestamp(
   const meta = (conv?.metadata ?? null) as { resolvedCount?: unknown } | null;
   const resolvedCount = typeof meta?.resolvedCount === 'number' ? meta.resolvedCount : null;
   if (resolvedCount !== null && resolvedCount > 1) return null;
+  // § ปุ่มเก่าที่ไม่มี ref ผูกกับรอบล่าสุดเสมอ — ห้ามผูกถ้าห้องนี้เคยปิดรอบอื่น (resolvedCount ขาดในห้องประวัติเก่า)
+  //   รอบเดียว = resolvedAt ล่าสุดไม่มี CSAT เดิม และไม่มี CSAT เดิมที่ผูกรอบอื่น (resolvedAt ต่างจาก latest)
   const priorRounds = await db
     .select({ resolvedAt: chatCsatResponses.resolvedAt })
     .from(chatCsatResponses)
     .where(eq(chatCsatResponses.conversationId, conversationId))
     .limit(1);
-  return priorRounds.length > 0 ? null : latest;
+  if (priorRounds.length === 0) return latest;
+  // มี CSAT เดิมแล้ว (รอบเดิมซ้ำ หรือผูกรอบอื่น = หลายรอบ) → ปุ่มเก่าห้ามผูกรอบล่าสุด
+  return null;
 }
 
 /**

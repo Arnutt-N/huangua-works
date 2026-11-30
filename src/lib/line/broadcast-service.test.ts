@@ -415,6 +415,53 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(outcome.kind).toBe('failed');
     expect(multicastMock).not.toHaveBeenCalled();
   });
+
+  it('ชุดที่ LINE รับแล้วแต่ผู้รับบางคนหายตอนส่ง + ชุดถัดไป defer → รายละเอียดที่หายยังถูกบันทึก (ไม่หลุดตอน defer)', async () => {
+    // A: pending มี 2 ผู้รับ แต่ตอนส่ง resolve ได้คนเดียว (pk-2) → unresolved = hash(U1)
+    // B: pending มี deadline ในอนาคต → ทำให้รอบนี้จบเป็น deferred ก่อนเขียนผล terminal
+    const { db, failedInserts, batches } = dbStub(
+      { id: 'bdefer', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-2': 'U2' },
+      ['pk-2'],
+    );
+    batches.push(
+      { id: 'A', broadcastId: 'bdefer', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'kA', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: null },
+      { id: 'B', broadcastId: 'bdefer', batchIndex: 1, recipientIds: [], recipientHashes: [], retryKey: 'kB', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: new Date(Date.now() + 60_000) },
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockResolvedValueOnce(undefined);
+
+    const outcome = await sendBroadcast('bdefer');
+
+    expect(outcome.kind).toBe('deferred');
+    // § ต้องบันทึกตอน checkpoint ไม่ใช่รอ terminal — old code เก็บใน memory แล้วหลุดตอน defer
+    expect(failedInserts).toHaveLength(1);
+    expect(failedInserts[0]).toMatchObject({ recipientHash: hash('U1'), attempts: 1 });
+  });
+
+  it('409 replay หลังรายชื่อลดลง (resolvedCount คงค่าคำขอแรก) → ใช้ sentCount เดิม ไม่สร้าง failed ผี', async () => {
+    // resolvedCount=2 ตรึงจากคำขอแรกที่ LINE รับ; รอบนี้ 409 replay และรายชื่อหดเหลือ [U2]
+    const batches = [{ id: 'brp', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('pk-1'), hash('pk-2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null }];
+    const { db, failedInserts, updates } = dbStub(
+      { id: 'brp', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-2': 'U2' },
+      ['pk-2'],
+    );
+    (db as unknown as { select: unknown }).select = () => ({
+      from: (table: unknown) => ({
+        where: async () => getTableName(table as Parameters<typeof getTableName>[0]) === 'chat_broadcast_batches' ? batches : [{ id: 'pk-2', lineUserIdEnc: 'U2' }],
+      }),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('brp');
+
+    // LINE รับคำขอแรกด้วย 2 ผู้รับ → success=2, failed=0, ไม่มี failed ผีจาก hash ที่ resolve ไม่เจอ
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
+    expect(failedInserts).toHaveLength(0);
+    expect(updates.at(-1)).toMatchObject({ status: 'sent', successCount: 2, failedCount: 0 });
+  });
 });
 
 describe('recoverStaleSending', () => {

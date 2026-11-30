@@ -318,7 +318,6 @@ async function deliverPreparedBatches(
     }
   }
   const attemptsById = new Map<string, number>();
-  const unresolvedAtSend: FailedGroup[] = [];
   const rejected: BatchRow[] = [];
 
   for (const batch of batches) {
@@ -367,9 +366,12 @@ async function deliverPreparedBatches(
           if (!recorded.owned) return { kind: 'skipped-not-claimable' };
         }
         const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
-        const sentCount = send.replayed ? (batch.resolvedCount ?? rawIds.length) : rawIds.length;
-        // § รายชื่อรอบนี้ใช้อธิบายส่วนต่างได้เฉพาะเมื่อคำขอนี้คือคำขอที่ LINE รับ หรือจำนวนตรงกับคำขอแรก
-        const explainable = !send.replayed || sentCount === rawIds.length;
+        // § 409 replay ผู้รับคือชุดของคำขอแรกที่ถูกรับ (resolvedCount ที่ตรึงไว้) ไม่ใช่ชุดรอบนี้ที่หดจาก 429
+        //   เทียบกับ rawIds.length รอบนี้จะสร้าง failed ผีเมื่อรายชื่อลดลงระหว่างทาง
+        const firstRequestCount = batch.resolvedCount ?? rawIds.length;
+        const sentCount = send.replayed ? firstRequestCount : rawIds.length;
+        // § รายชื่อรอบนี้ใช้อธิบายส่วนต่างได้เฉพาะคำขอที่ส่งจริง (ไม่ replay) หรือจำนวนตรงคำขอแรก
+        const explainable = !send.replayed || rawIds.length === firstRequestCount;
         result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
       }
     } catch (err) {
@@ -403,16 +405,19 @@ async function deliverPreparedBatches(
     if (result.ok) {
       // § checkpoint ทันทีที่ LINE รับ — interrupt หลังจุดนี้ต้องไม่ส่งชุดเดิมซ้ำ
       //   เขียนเฉพาะ owner ปัจจุบันและเฉพาะแถวที่ยัง pending — ถ้าเสีย lease หยุดทันที ไม่เขียนทับผลของ worker ใหม่
+      //   unresolved (ผู้รับที่ถูกลบ/ถอดรหัสไม่ถูกส่ง) บันทึกที่นี่ใน tx เดียวกับ checkpoint
+      //   § รายละเอียดไม่หายระหว่าง defer และไม่ถูกบันทึกซ้ำตอนปิดงาน (failed = total − success นับอยู่แล้ว)
       const { send, sentCount, unresolved } = result;
       const totalAttempts = batch.attempts + send.attempts;
-      const checkpoint = await writeAsOwner(db, id, owner, (tx) =>
-        tx.update(chatBroadcastBatches).set({ status: 'accepted', attempts: totalAttempts, lastError: null, resolvedCount: sentCount, updatedAt: new Date(), nextAttemptAt: null })
-          .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+      const checkpoint = await writeAsOwner(db, id, owner, async (tx) => {
+        await tx.update(chatBroadcastBatches).set({ status: 'accepted', attempts: totalAttempts, lastError: null, resolvedCount: sentCount, updatedAt: new Date(), nextAttemptAt: null })
+          .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')));
+        if (unresolved.length > 0) await recordFailedRecipients(tx, id, unresolved, 1, UNRESOLVED_AT_SEND_ERROR);
+      });
       if (!checkpoint.owned) return { kind: 'skipped-not-claimable' };
       acceptedIds.add(batch.id);
       attemptsById.set(batch.id, totalAttempts);
       resolvedCountById.set(batch.id, sentCount);
-      if (unresolved.length > 0) unresolvedAtSend.push({ hashes: unresolved, attempts: 1, error: UNRESOLVED_AT_SEND_ERROR });
       continue;
     }
 
@@ -450,7 +455,6 @@ async function deliverPreparedBatches(
     if (lost.length > 0) {
       failedGroups.push({ hashes: lost.map((pk) => recipientHash(`unresolved:${pk}`)), attempts: 1, error: UNRESOLVED_AT_PREPARE_ERROR });
     }
-    failedGroups.push(...unresolvedAtSend);
   }
   const failed = Math.max(0, total - success);
 

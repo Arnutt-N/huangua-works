@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { getTableName } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
+import { chatCsatResponses } from '@/lib/db/schema';
 import {
   buildCsatSurvey,
   csatThankYou,
   parseCsatPostback,
   recordCsatResponse,
+  resolveCsatRoundTimestamp,
   sendCsatSurvey,
 } from './csat';
 
@@ -73,5 +76,52 @@ describe('sendCsatSurvey', () => {
       throw new Error('LINE down');
     };
     await expect(sendCsatSurvey('conv-x', 'U123', { push } as never)).resolves.toBeUndefined();
+  });
+});
+
+describe('resolveCsatRoundTimestamp · ปุ่มรุ่นเก่าไม่มี roundRef', () => {
+  const LATEST = new Date('2026-11-28T10:00:00.000Z');
+
+  // conv query: .where(...) awaitable; csat query: .where(...).limit(...) awaitable — แยกด้วย getTableName จาก schema จริง
+  function convDb(opts: { resolvedAt: Date | null; metadata?: unknown; updatedAt?: Date; csatResolvedAts: (Date | null)[] }) {
+    const convRows = [{ resolvedAt: opts.resolvedAt, metadata: opts.metadata ?? null, updatedAt: opts.updatedAt ?? new Date() }];
+    const csatRows = opts.csatResolvedAts.map((resolvedAt) => ({ resolvedAt }));
+    return {
+      select: () => ({
+        from: (table: unknown) => {
+          const isCsat = getTableName(table as Parameters<typeof getTableName>[0]) === getTableName(chatCsatResponses);
+          const where = () => {
+            if (isCsat) return { limit: async () => csatRows };
+            // conv: await where(...) หรือ where(...).limit(1) ก็ได้ convRows เสมอ
+            const p = Promise.resolve(convRows) as Promise<typeof convRows> & { limit: () => Promise<typeof convRows> };
+            p.limit = async () => convRows;
+            return p;
+          };
+          return { where };
+        },
+      }),
+    } as never;
+  }
+
+  it('resolvedCount เกิน 1 → ปฏิเสธ (หลายรอบ ไม่รู้ว่าปุ่มเก่าหมายรอบไหน)', async () => {
+    const db = convDb({ resolvedAt: LATEST, metadata: { resolvedCount: 2 }, csatResolvedAts: [] });
+    await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBeNull();
+  });
+
+  it('มี CSAT เดิมแล้ว → ปฏิเสธ (กดซ้ำ/ปุ่มเก่าจากรอบอื่น)', async () => {
+    const db = convDb({ resolvedAt: LATEST, metadata: {}, csatResolvedAts: [LATEST] });
+    await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBeNull();
+  });
+
+  it('ไม่มี CSAT เดิม รอบเดียว (updatedAt == resolvedAt) → คืน latest', async () => {
+    const db = convDb({ resolvedAt: LATEST, updatedAt: LATEST, metadata: {}, csatResolvedAts: [] });
+    await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBe(LATEST);
+  });
+
+  it('ประวัติเก่าไม่มี resolvedCount แต่ปิดหลายรอบ (resolvedAt เก่า + ใหม่, ไม่มี CSAT) → ปฏิเสธ ไม่ย้ายคะแนนมารอบล่าสุด', async () => {
+    // resolvedCount null (ห้องก่อนมี metadata) แต่มี resolvedAt ก่อนหน้าใน CSAT แปลว่าปิดมากกว่ารอบเดียว
+    const older = new Date('2026-11-20T03:00:00.000Z');
+    const db = convDb({ resolvedAt: LATEST, metadata: {}, csatResolvedAts: [older] });
+    await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBeNull();
   });
 });
