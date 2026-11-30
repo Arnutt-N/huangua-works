@@ -441,17 +441,12 @@ describe('sendBroadcast · targeted multicast', () => {
 
   it('409 replay หลังรายชื่อลดลง (resolvedCount คงค่าคำขอแรก) → ใช้ sentCount เดิม ไม่สร้าง failed ผี', async () => {
     // resolvedCount=2 ตรึงจากคำขอแรกที่ LINE รับ; รอบนี้ 409 replay และรายชื่อหดเหลือ [U2]
-    const batches = [{ id: 'brp', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('pk-1'), hash('pk-2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null }];
-    const { db, failedInserts, updates } = dbStub(
+    const { db, batches, failedInserts, updates } = dbStub(
       { id: 'brp', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
       { 'pk-2': 'U2' },
       ['pk-2'],
     );
-    (db as unknown as { select: unknown }).select = () => ({
-      from: (table: unknown) => ({
-        where: async () => getTableName(table as Parameters<typeof getTableName>[0]) === 'chat_broadcast_batches' ? batches : [{ id: 'pk-2', lineUserIdEnc: 'U2' }],
-      }),
-    });
+    batches.push({ id: 'brp', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('pk-1'), hash('pk-2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null });
     vi.mocked(getDb).mockResolvedValue(db as never);
     multicastMock.mockResolvedValueOnce({ replayed: true });
 

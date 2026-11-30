@@ -82,22 +82,15 @@ describe('sendCsatSurvey', () => {
 describe('resolveCsatRoundTimestamp · ปุ่มรุ่นเก่าไม่มี roundRef', () => {
   const LATEST = new Date('2026-11-28T10:00:00.000Z');
 
-  // conv query: .where(...) awaitable; csat query: .where(...).limit(...) awaitable — แยกด้วย getTableName จาก schema จริง
-  function convDb(opts: { resolvedAt: Date | null; metadata?: unknown; updatedAt?: Date; csatResolvedAts: (Date | null)[] }) {
-    const convRows = [{ resolvedAt: opts.resolvedAt, metadata: opts.metadata ?? null, updatedAt: opts.updatedAt ?? new Date() }];
+  // conv/csat ทั้งคู่เรียก .where(...).limit(1) — แยกแถวด้วย getTableName จาก schema จริง
+  function convDb(opts: { resolvedAt: Date | null; metadata?: unknown; csatResolvedAts: (Date | null)[] }) {
+    const convRows = [{ resolvedAt: opts.resolvedAt, metadata: opts.metadata ?? null }];
     const csatRows = opts.csatResolvedAts.map((resolvedAt) => ({ resolvedAt }));
     return {
       select: () => ({
         from: (table: unknown) => {
           const isCsat = getTableName(table as Parameters<typeof getTableName>[0]) === getTableName(chatCsatResponses);
-          const where = () => {
-            if (isCsat) return { limit: async () => csatRows };
-            // conv: await where(...) หรือ where(...).limit(1) ก็ได้ convRows เสมอ
-            const p = Promise.resolve(convRows) as Promise<typeof convRows> & { limit: () => Promise<typeof convRows> };
-            p.limit = async () => convRows;
-            return p;
-          };
-          return { where };
+          return { where: () => ({ limit: async () => isCsat ? csatRows : convRows }) };
         },
       }),
     } as never;
@@ -113,8 +106,8 @@ describe('resolveCsatRoundTimestamp · ปุ่มรุ่นเก่าไ�
     await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBeNull();
   });
 
-  it('ไม่มี CSAT เดิม รอบเดียว (updatedAt == resolvedAt) → คืน latest', async () => {
-    const db = convDb({ resolvedAt: LATEST, updatedAt: LATEST, metadata: {}, csatResolvedAts: [] });
+  it('ไม่มี CSAT เดิม รอบเดียว → คืน latest', async () => {
+    const db = convDb({ resolvedAt: LATEST, metadata: {}, csatResolvedAts: [] });
     await expect(resolveCsatRoundTimestamp(db, 'c', undefined)).resolves.toBe(LATEST);
   });
 
