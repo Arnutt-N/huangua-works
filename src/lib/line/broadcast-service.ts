@@ -90,6 +90,9 @@ async function sendWithRetry(
   let lastError: unknown = null;
   let attempts = 0;
   for (attempts = 1; attempts <= MAX_ATTEMPTS; attempts++) {
+    // § เพดานรวมเป็นของทุก error ไม่ใช่แค่ 429 — เดิมตรวจเฉพาะ branch 429 ทำให้ชุดที่ resume
+    //   มาด้วย priorAttempts=5 ยังยิงต่อได้อีก MAX_ATTEMPTS ครั้งจนเกินเพดาน
+    if (priorAttempts + attempts > MAX_TOTAL_ATTEMPTS) break;
     try {
       const ack = await send(retryKey);
       return { attempts, replayed: ack?.replayed === true };
@@ -100,7 +103,6 @@ async function sendWithRetry(
       // § 429 Retry-After ยาว → คืน lease ให้ cron รอบอื่น แทนการนอนครอง worker เดียว
       //   แต่ถ้าสะสมครบเพดานรวมแล้วให้ล้มจริง ไม่ defer ต่อ
       if (delay > DEFER_THRESHOLD_MS && err instanceof LineApiError && err.status === 429) {
-        if (priorAttempts + attempts >= MAX_TOTAL_ATTEMPTS) break;
         throw new BroadcastDeferredError(delay, attempts);
       }
       await new Promise((r) => setTimeout(r, delay));
@@ -269,6 +271,7 @@ async function recordFailedRecipients(db: DbOrTx, broadcastId: string, hashes: s
 const LEGACY_ESTIMATE_NOTE = 'ยอดผู้รับของบางชุดประมาณจากรายชื่อที่ตรึงไว้ (ชุดที่ส่งก่อน migration 0047 ไม่มีจำนวนที่ส่งจริง)';
 const UNRESOLVED_AT_SEND_ERROR = 'ผู้รับถูกลบหรือถอดรหัสไม่ได้ตอนส่ง';
 const UNRESOLVED_AT_PREPARE_ERROR = 'ไม่พบผู้รับหรือถอดรหัสไม่ได้ก่อนเตรียมชุด';
+const MEMBERSHIP_CHANGED_ERROR = 'รายชื่อผู้รับเปลี่ยนจากคำขอแรก — ไม่ replay ด้วย key เดิม';
 
 /**
  * § เขียนผลของ batch ภายใต้ owner ปัจจุบันเท่านั้น — แตะ parent (lease_owner = owner) ใน tx เดียวกับ batch
@@ -339,6 +342,7 @@ async function deliverPreparedBatches(
         const send = await sendWithRetry(batch.retryKey, (key) => broadcastMessage(messages, key), batch.attempts);
         result = { ok: true, send, sentCount: 0, unresolved: [] }; // path 'all' ไม่มีรายชื่อ — นับจาก dry-run ตอนท้าย
       } else {
+        // § resolve รายชื่อจากแถว batch ที่ตรึงไว้ — retry key ผูกกับชุดผู้รับชุดนี้เท่านั้น
         const rows = await db
           .select({ id: lineUsers.id, lineUserIdEnc: lineUsers.lineUserIdEnc })
           .from(lineUsers)
@@ -365,14 +369,19 @@ async function deliverPreparedBatches(
               .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
           if (!recorded.owned) return { kind: 'skipped-not-claimable' };
         }
-        const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
-        // § 409 replay ผู้รับคือชุดของคำขอแรกที่ถูกรับ (resolvedCount ที่ตรึงไว้) ไม่ใช่ชุดรอบนี้ที่หดจาก 429
-        //   เทียบกับ rawIds.length รอบนี้จะสร้าง failed ผีเมื่อรายชื่อลดลงระหว่างทาง
-        const firstRequestCount = batch.resolvedCount ?? rawIds.length;
-        const sentCount = send.replayed ? firstRequestCount : rawIds.length;
-        // § รายชื่อรอบนี้ใช้อธิบายส่วนต่างได้เฉพาะคำขอที่ส่งจริง (ไม่ replay) หรือจำนวนตรงคำขอแรก
-        const explainable = !send.replayed || rawIds.length === firstRequestCount;
-        result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
+        // § LINE retry key ผูกกับ payload เดิม — replay ที่รายชื่อต่างจากคำขอแรกจะไม่ถูก dedup
+        //   และผู้รับที่ถูกเพิกถอนแล้วอาจได้ข้อความซ้ำ ชุดผู้รับถูกตรึงไว้ตั้งแต่เตรียม จึงต้อง resolve
+        //   ได้ครบเท่าเดิม ไม่เช่นนั้นปิดชุดเป็น failed แทนส่งชุดที่ต่างจาก key
+        if (batch.resolvedCount !== null && rawIds.length !== batch.resolvedCount) {
+          result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
+        } else {
+          const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
+          // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
+          const firstRequestCount = batch.resolvedCount ?? rawIds.length;
+          const sentCount = send.replayed ? firstRequestCount : rawIds.length;
+          const explainable = !send.replayed || rawIds.length === firstRequestCount;
+          result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
+        }
       }
     } catch (err) {
       if (err instanceof BroadcastDeferredError) {

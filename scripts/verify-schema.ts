@@ -26,7 +26,7 @@ import {
 config({ path: '.env.local', override: false });
 config({ path: '.env', override: false });
 
-async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
+async function readStructure(sql: postgres.Sql): Promise<Pick<Catalog, 'columns' | 'indexes' | 'constraints'>> {
   const columns = await sql<{ schema: string; table: string; name: string; dataType: string; notNull: boolean; defaultExpr: string | null }[]>`
     SELECT n.nspname AS schema, c.relname AS "table", a.attname AS name,
            format_type(a.atttypid, a.atttypmod) AS "dataType",
@@ -37,9 +37,15 @@ async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
     JOIN pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     WHERE n.nspname = ${TARGET_SCHEMA} AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped`;
-  const indexes = await sql<{ schema: string; table: string; name: string; definition: string }[]>`
-    SELECT schemaname AS schema, tablename AS "table", indexname AS name, indexdef AS definition
-    FROM pg_indexes WHERE schemaname = ${TARGET_SCHEMA}`;
+  const indexes = await sql<{ schema: string; table: string; name: string; definition: string; valid: boolean }[]>`
+    SELECT n.nspname AS schema, c.relname AS "table", ic.relname AS name,
+           pg_get_indexdef(i.indexrelid) AS definition,
+           (i.indisvalid AND i.indisready) AS valid
+    FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indrelid
+    JOIN pg_class ic ON ic.oid = i.indexrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ${TARGET_SCHEMA}`;
   const constraints = await sql<{ schema: string; table: string; name: string; definition: string; validated: boolean }[]>`
     SELECT n.nspname AS schema, c.relname AS "table", k.conname AS name,
            pg_get_constraintdef(k.oid) AS definition, k.convalidated AS validated
@@ -47,14 +53,27 @@ async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
     JOIN pg_class c ON c.oid = k.conrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = ${TARGET_SCHEMA}`;
-  const presentRows = await sql<{ present: boolean }[]>`
-    SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
-  const ledger = presentRows[0]?.present ? await sql<{ hash: string }[]>`SELECT hash FROM drizzle.__drizzle_migrations` : null;
   return {
     columns: [...columns],
     indexes: [...indexes],
     constraints: [...constraints],
-    ledger: ledger ? [...ledger] : null,
+  };
+}
+
+/** § migrated mode เท่านั้น — structure-only ต้องไม่แตะ ledger */
+async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
+  const structure = await readStructure(sql);
+  const presentRows = await sql<{ present: boolean }[]>`
+    SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
+  // § runner เก็บ created_at เป็น bigint ของ epoch millis (ไม่ใช่ timestamp) — อ่านตรงได้เลย
+  //   ห้ามใช้ extract(epoch …) เพราะ type ไม่ใช่ timestamp (พิสูจน์แล้ว: ParseFuncOrColumn)
+  const ledger = presentRows[0]?.present
+    ? await sql<{ hash: string; createdAt: number | null }[]>`
+        SELECT hash, created_at::bigint AS "createdAt" FROM drizzle.__drizzle_migrations`
+    : null;
+  return {
+    ...structure,
+    ledger: ledger ? [...ledger].map((r) => ({ hash: r.hash, ...(r.createdAt === null ? {} : { createdAt: r.createdAt }) })) : null,
   };
 }
 
@@ -65,6 +84,13 @@ function requiredMigrations(): { tag: string; hash: string }[] {
   }));
 }
 
+function journalEntries(): { tag: string; when: number }[] {
+  const raw = JSON.parse(readFileSync(join(process.cwd(), 'drizzle/meta/_journal.json'), 'utf8')) as {
+    entries: { tag: string; when: number }[];
+  };
+  return raw.entries.map((e) => ({ tag: e.tag, when: e.when }));
+}
+
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) {
@@ -72,9 +98,31 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const mode: GateMode = process.argv.includes('--structure-only') ? 'structure-only' : 'migrated';
+  // § --structure-only หมายถึง "ไม่ตรวจ ledger" — ห้ามอ่าน ledger/hash/journal เพื่อยืนยันโหมดนั้น
+  if (mode === 'structure-only') {
+    const sql = postgres(url);
+    try {
+      const catalog = { ...(await readStructure(sql)), ledger: null };
+      const result = evaluateSchema({ catalog, requiredMigrations: [], mode });
+      if (result.problems.length > 0) {
+        console.error('[verify-schema] FAIL: DB ปลายทางไม่ตรงกับที่โค้ดพึ่ง (โครงสร้าง):');
+        for (const p of result.problems) console.error(`  - ${p}`);
+        process.exit(1);
+      }
+      console.log(`[verify-schema] PASS: โครงสร้างตรง ${result.checked} รายการ (structure-only: ledger ไม่ได้ตรวจ)`);
+    } finally {
+      await sql.end();
+    }
+    return;
+  }
   const sql = postgres(url);
   try {
-    const result = evaluateSchema({ catalog: await readCatalog(sql), requiredMigrations: requiredMigrations(), mode });
+    const result = evaluateSchema({
+      catalog: await readCatalog(sql),
+      requiredMigrations: requiredMigrations(),
+      journal: journalEntries(),
+      mode,
+    });
     if (result.problems.length > 0) {
       console.error('[verify-schema] FAIL: DB ปลายทางไม่ตรงกับที่โค้ดพึ่ง:');
       for (const p of result.problems) console.error(`  - ${p}`);

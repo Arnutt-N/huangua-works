@@ -26,6 +26,7 @@ import {
   deriveStatusStats,
   isDailySnapshot,
   statusCountsFromSnapshot,
+  monthOverMonthChange,
   summarizeTrendWindows,
   totalCasesFromSnapshot,
 } from '@/lib/cases/stats';
@@ -143,25 +144,18 @@ export default async function AdminDashboardPage() {
 
   // § เทียบช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้าตาม Bangkok date key ปฏิทิน
   //   ไม่ใช้ slice(-N) จากจำนวนแถว เพราะวันที่ข้อมูลขาดจะเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
-  const { recentIntakeVelocity, currentMonthIntake, previousMonthIntake } = summarizeTrendWindows(
-    trendPoints,
-    bangkokDateKey(now),
-  );
+  const trendSummary = summarizeTrendWindows(trendPoints, bangkokDateKey(now));
+  const { recentIntakeVelocity, missingCurrent30Days, missingPrevious30Days } = trendSummary;
 
-  let momDirection: 'up' | 'down' | 'flat' = 'flat';
-  let momPct = 0;
-  if (previousMonthIntake > 0) {
-    momPct = Math.round(((currentMonthIntake - previousMonthIntake) / previousMonthIntake) * 100);
-    momDirection = momPct > 0 ? 'up' : momPct < 0 ? 'down' : 'flat';
-  } else if (currentMonthIntake > 0) {
-    momDirection = 'up';
-    momPct = 100;
-  }
-
+  // § งดเปอร์เซ็นต์เมื่อช่วงข้อมูลขาดหรือฐานเป็นศูนย์ — ไม่มีข้อมูลไม่เท่ากับ 0 เรื่อง (ข้อ dashboard)
+  const mom = monthOverMonthChange(trendSummary);
+  const momLabel = mom === null
+    ? `ข้อมูลไม่ครบ ${Math.max(missingCurrent30Days, missingPrevious30Days)} วัน — งดเทียบเดือน`
+    : 'เทียบกับเดือนที่ผ่านมา';
   const monthOverMonthTrend = {
-    value: `${momPct >= 0 ? '+' : ''}${momPct}%`,
-    direction: momDirection,
-    label: 'เทียบกับเดือนที่ผ่านมา',
+    value: mom === null ? '—' : `${mom.pct >= 0 ? '+' : ''}${mom.pct}%`,
+    direction: mom?.direction ?? 'flat' as const,
+    label: momLabel,
   };
 
   // § สถานะ breakdown สำหรับ donut และ bar chart

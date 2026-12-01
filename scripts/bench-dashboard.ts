@@ -87,12 +87,15 @@ async function main(): Promise<void> {
     console.log('หมายเหตุ: ชุดข้อมูล local ต่ำกว่าเกณฑ์ 100,000 cases — ใช้เทียบ shape และ buffer hit เท่านั้น');
   }
 
-  console.log('\n[1] Dashboard queries (single-request equivalent = 3 queries):');
+  console.log('\n[1] Dashboard queries (ตัวแทน query เดียวกัน ไม่ใช่ request ทั้งหน้า — หน้า /admin อ่านเพิ่มอีก 3 queries)');
   await measureSeries('dashboard: status groupBy', () => sql`SELECT status, count(*) FROM cases GROUP BY status`);
   await measureSeries('dashboard: category top10', () => sql`SELECT category_id, count(*) FROM cases GROUP BY category_id ORDER BY count(*) DESC LIMIT 10`);
   await measureSeries('dashboard: SLA breach count', () => sql`SELECT count(*) FROM cases WHERE status IN ('pending','received','reviewing','assigned','in_progress') AND due_date < NOW()`);
 
-  const deepOffset = Math.max(0, filteredCount - PAGE_SIZE);
+  // § page สุดท้ายตามสูตร route: offset=(page-1)*PAGE_SIZE โดย page = ceil(count/PAGE_SIZE)
+  //   เดิมใช้ count - PAGE_SIZE ซึ่งไม่ตรง offset หน้าสุดท้ายของ route และคลาดเมื่อ count ไม่ลงตัว
+  const lastPage = Math.max(1, Math.ceil(filteredCount / PAGE_SIZE));
+  const deepOffset = (lastPage - 1) * PAGE_SIZE;
   console.log(`\n[2] /admin/reports parity (offset=${deepOffset} vs keyset ที่ความลึกเดียวกัน):`);
   await measureSeries('reports: count(*)', () => sql`SELECT count(*) FROM cases WHERE (${statusFilter}::text IS NULL OR status::text = ${statusFilter})`);
 

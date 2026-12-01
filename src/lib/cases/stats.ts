@@ -78,6 +78,19 @@ export interface TrendWindowSummary {
 }
 
 /**
+ * § เทียบช่วงสอง 30 วันได้เฉพาะเมื่อทั้งสองช่วงมีข้อมูลครบ — วันขาดหมายถึงยอดเป็น 0
+ *   ไม่ได้หมายถึงไม่มีเรื่อง จึงเทียบไม่ได้ ห้ามแทนด้วย 0 เพราะจะรายงาน +100% หลอก
+ */
+export function monthOverMonthChange(
+  current: TrendWindowSummary,
+): { pct: number; direction: 'up' | 'down' | 'flat' } | null {
+  if (current.missingCurrent30Days > 0 || current.missingPrevious30Days > 0) return null;
+  if (current.previousMonthIntake === 0) return null;
+  const pct = Math.round(((current.currentMonthIntake - current.previousMonthIntake) / current.previousMonthIntake) * 100);
+  return { pct, direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat' };
+}
+
+/**
  * § รวมยอดช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้า โดยอิง Bangkok date key เป็นขอบเขตปฏิทิน
  *   ไม่ใช่ตัดจากจำนวนแถว (slice) ซึ่งทำให้วันขาดเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
  */
@@ -150,8 +163,10 @@ function pickCounts(value: Record<string, unknown>): SnapshotStatusCounts | null
  * § ต้องมี dayVersion ปัจจุบันด้วย — เดิมก่อน�-#243 คำนวณขอบวัน Bangkok ผิด (ต่างกัน 14 ชม.)
  *   แต่เขียน statusCounts เหมือนกัน isDailySnapshot เพียงดูมี statusCounts จึงอ่านค่าผิดเป็น
  *   ข้อมูลรายวันถูก (ข้อ 8) ตรึง version นิยามวันที่ตรงกันเท่านั้นที่ถือเป็นข้อมูลรายวันใช้ได้
+ * § version ต้องยกขึ้นเมื่อเปลี่ยนนิยาม metric เอง ไม่ใช่แค่ขอบวัน — v2 นับ closed_at ทุกสถานะ
+ *   ส่วน v3 นับเฉพาะ status='closed' แถว v2 ที่ค้างจึงอยู่นอกกราฟจนกว่า reconcile จะเขียนใหม่เป็น v3
  */
-export const BANGKOK_DAY_VERSION = 2;
+export const BANGKOK_DAY_VERSION = 3;
 
 export function isDailySnapshot(metadata: unknown): boolean {
   if (statusCountsFromSnapshot(metadata) === null) return false;

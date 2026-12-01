@@ -4,6 +4,7 @@ import { chatConversations } from '@/lib/db/schema';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
 import type { ConversationMode } from '../chat-modes';
 import { broadcast } from '../sse/broadcaster';
+import { runNow, type AfterCommit } from '../webhook-events';
 import { allowedSourceModes } from './modes';
 
 export type ModeChangeResult =
@@ -71,6 +72,7 @@ export async function changeMode(
   conversationId: string,
   to: ConversationMode,
   opts: ChangeModeOptions = {},
+  afterCommit: AfterCommit = runNow,
 ): Promise<ModeChangeResult> {
   if (to === 'human_active' && !opts.actorAdminId) {
     throw new Error('changeMode(human_active) ต้องระบุ actorAdminId');
@@ -83,14 +85,18 @@ export async function changeMode(
     .returning({ id: chatConversations.id });
 
   if (updated) {
-    broadcast({
-      type: 'mode_change',
-      conversationId,
-      payload: {
-        mode: to,
-        ...(to === 'human_active' ? { assignedAdminId: opts.actorAdminId } : {}),
-        ...(opts.linkedCaseId !== undefined ? { linkedCaseId: opts.linkedCaseId } : {}),
-      },
+    // § broadcast หลัง commit — engine เรียก changeMode ใน effects transaction
+    //   ถ้า rollback (เช่น barrier defer) จอเจ้าหน้าที่จะเห็น mode ที่ไม่มีใน DB
+    afterCommit(() => {
+      broadcast({
+        type: 'mode_change',
+        conversationId,
+        payload: {
+          mode: to,
+          ...(to === 'human_active' ? { assignedAdminId: opts.actorAdminId } : {}),
+          ...(opts.linkedCaseId !== undefined ? { linkedCaseId: opts.linkedCaseId } : {}),
+        },
+      });
     });
     return { ok: true, changed: true };
   }

@@ -282,7 +282,10 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
     expect(row?.errorMessage).toContain('0047');
   });
 
-  it('409 replay หลังรายชื่อลดลง → ใช้ resolvedCount จากคำขอแรกที่ส่ง', async () => {
+  it('รายชื่อที่ resolve ได้ไม่ตรง resolvedCount ของคำขอแรก → ไม่ replay ด้วย key เดิม ปิดชุดเป็น failed', async () => {
+    // § LINE retry key ผูกกับ payload เดิม — replay ชุดที่ต่างจะไม่ถูก dedup และอาจส่งถึงผู้รับที่เพิกถอนแล้ว
+    //   ตอนนี้ชุดผู้รับถูกตรึงไว้ตั้งแต่เตรียม (recipientIds) และ resolvedCount ตรึงจำนวนคำขอแรก
+    //   ถ้า resolve ได้ไม่ครบเท่าเดิม ต้องปิดชุดเป็น failed แทนการส่งชุดใหม่ด้วย key เก่า
     const db = await getDb();
     const u1 = generateId();
     const u2 = generateId();
@@ -311,7 +314,8 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
 
     const outcome = await sendBroadcast(broadcastId);
 
-    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
   });
 
   it('ผู้รับหายก่อนเตรียม batch → total นับเป้าหมายเดิม และบันทึกเหตุผลใน failed recipients', async () => {

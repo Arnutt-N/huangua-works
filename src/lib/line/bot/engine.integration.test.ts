@@ -16,7 +16,7 @@ import {
 } from '../webhook-events';
 import { lookupHash } from '../identity';
 import { createRecordingTransport } from '../conversation/recording-transport';
-import { processWebhookEvents } from './engine';
+import { processWebhookEvents, releaseLease } from './engine';
 import type { LineWebhookEvent } from '../types';
 
 // § ต้องมี docker compose up -d postgres redis up-redis + .env.local ก่อนรัน
@@ -328,6 +328,25 @@ describe('durable LINE webhook events · integration', () => {
     expect((await rowOf(second.id!)).status).toBe('done');
   });
 
+  test('event ใหม่ (ยังไม่เคย commit) → reply ส่ง payload จริง ไม่ใช่ array ว่าง', async () => {
+    // § regression: processOne เคยเรียก dispatchReply(row, ...) โดย row เป็น snapshot ตอน claim
+    //   ที่ pendingReplies = null → transport.reply ได้ messages: [] และ reply token ถูกเผา
+    //   ผู้ใช้ไม่ได้คำตอบเลย เทสต์เดิมครอบเฉพาะ recovery branch ที่ pendingReplies มีค่าอยู่แล้ว
+    const event = messageEvent(`${FIXTURE_PREFIX}U-fresh`, 5);
+    const { id } = await enqueueWebhookEvent(event);
+    OWNED_EVENT_IDS.push(id!);
+
+    const transport = createRecordingTransport();
+    await processWebhookEvents(50, transport);
+
+    const replyCalls = transport.calls.filter((c) => c.kind === 'reply'
+      && c.replyToken === (event as { replyToken?: string }).replyToken);
+    expect(replyCalls).toHaveLength(1);
+    const sent = replyCalls[0]!.kind === 'reply' ? replyCalls[0]!.messages : [];
+    expect(sent.length).toBeGreaterThan(0);
+    expect((await rowOf(id!)).status).toBe('done');
+  });
+
   test('หก event ผู้ใช้เดียว → event ที่ 6 ยัง pending เมื่อครบเพดาน claim (ข้อ 3)', async () => {
     // § เดิม claim ท้ายลูปแม้ครบ MAX_CLAIM_ROUNDS ทำให้ event ที่ 6 ถูก claim เป็น processing
     //   แล้วไม่ประมวลผล รอ lease 60 วินาที — ต้องไม่ถูก claim จนกว่ารอบถัดไปจะเริ่ม
@@ -456,5 +475,28 @@ describe('durable LINE webhook events · integration', () => {
     expect(b.id).toBeTruthy();
     if (b.id) OWNED_EVENT_IDS.push(b.id);
     expect(stored.id).toBeTruthy();
+  });
+
+  test('barrier defer คืน attempts — releaseLease ลด attempts เฉพาะ owner เดิม', async () => {
+    // § claim เพิ่ม attempts; barrier defer คืน pending ต้องคืน attempts ด้วย ไม่เช่นนั้น
+    //   attempts สะสมจากการ defer ไปตัดสิน terminal ผิดใน markFailed ภายหลัง
+    const db0 = await getDb();
+    const row = await insertRaw({
+      dedupKey: 'budget-release', lineUserIdHash: `${FIXTURE_PREFIX}budget-${Date.now()}`,
+      eventTimestamp: BASE_TS + 420, status: 'processing', attempts: 3,
+      leaseOwner: 'budget-owner', leaseUntil: new Date(Date.now() + 60_000),
+    });
+    // § ปล่อย lease พร้อมคืน attempts (คืน 1)
+    await releaseLease(row.id, 'budget-owner', 3);
+    const after = await rowOf(row.id);
+    expect(after.status).toBe('pending');
+    expect(after.attempts).toBe(2);
+    expect(after.leaseOwner).toBeNull();
+
+    // § owner อื่นไม่สามารถลด attempts ของแถวนี้ได้
+    await db0.update(lineWebhookEvents).set({ status: 'processing', attempts: 5, leaseOwner: 'other-owner' })
+      .where(eq(lineWebhookEvents.id, row.id));
+    await releaseLease(row.id, 'budget-owner', 5);
+    expect((await rowOf(row.id)).attempts).toBe(5);
   });
 });

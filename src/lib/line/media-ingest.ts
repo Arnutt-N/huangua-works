@@ -1,4 +1,3 @@
-import { generateId } from '@/lib/id';
 import { isStorageConfigured, uploadFile } from '@/lib/storage';
 import { ContentTooLargeError, getMessageContent } from './client';
 
@@ -81,8 +80,10 @@ export async function ingestLineMedia(
   const sniffed = sniffLineMediaMime(bytes);
   if (!sniffed) return { kind: 'skipped', reason: 'unsupported' };
 
+  // § key ต้องคำนวณซ้ำได้จาก message id — เดิมเติม generateId() ทำให้ retry/defer ของ event เดียวกัน
+  //   อัปโหลด object ใหม่ทับทุกครั้งและทิ้ง object เดิมที่ไม่มีแถวอ้างอิง (orphan)
   const safeId = messageId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const key = `line-inbound/${safeId}/${generateId()}.${sniffed.ext}`;
+  const key = `line-inbound/${safeId}.${sniffed.ext}`;
   try {
     const url = await deps.upload(key, Buffer.from(bytes), sniffed.mime);
     return { kind: 'stored', url, contentType: sniffed.mime, sizeBytes: bytes.byteLength };

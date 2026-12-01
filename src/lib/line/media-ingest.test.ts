@@ -28,10 +28,20 @@ describe('ingestLineMedia', () => {
     const result = await ingestLineMedia('msg-1', baseDeps);
     expect(result.kind).toBe('stored');
     if (result.kind === 'stored') {
-      expect(result.url).toContain('line-inbound/msg-1/');
+      expect(result.url).toBe('https://files.example/line-inbound/msg-1.jpg');
       expect(result.contentType).toBe('image/jpeg');
       expect(result.sizeBytes).toBe(JPEG.byteLength);
     }
+  });
+
+  it('เรียกซ้ำ message id เดิม → key เดิม ไม่สร้าง object ซ้ำ (ไม่มี orphan)', async () => {
+    // § เดิม key มี generateId() ทำให้ทุก retry อัปโหลด object ใหม่และทิ้ง object เดิมที่ไม่มีแถวอ้างอิง
+    const upload = vi.fn(async (key: string) => `https://files.example/${key}`);
+    await ingestLineMedia('msg-retry', { ...baseDeps, upload });
+    await ingestLineMedia('msg-retry', { ...baseDeps, upload });
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(upload.mock.calls[0]![0]).toBe(upload.mock.calls[1]![0]);
+    expect(upload.mock.calls[0]![0]).toBe('line-inbound/msg-retry.jpg');
   });
 
   it('เกินเพดาน → skipped too_large ไม่ upload', async () => {

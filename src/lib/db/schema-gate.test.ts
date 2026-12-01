@@ -3,6 +3,7 @@ import {
   EXPECTATIONS,
   TARGET_SCHEMA,
   evaluateSchema,
+  journalOrderViolations,
   type Catalog,
   type CatalogColumn,
 } from './schema-gate';
@@ -122,5 +123,82 @@ describe('evaluateSchema', () => {
     const r = run(c, 'structure-only');
     expect(r.problems).toEqual([]);
     expect(r.ledgerVerified).toBe(false);
+  });
+
+  it('index ที่ indisvalid/indisready เป็น false (ยังปรากฏใน pg_indexes) → ปฏิเสธ', () => {
+    const c = healthy();
+    c.indexes[0]!.valid = false;
+    expect(run(c).problems[0]).toContain('ไม่ valid');
+  });
+
+  it('CHECK ที่ยอมรับทุกค่า ผ่านชื่อและผ่าน validated แต่ควรไม่ผ่านตัวตรวจนี้', () => {
+    // § pg_get_constraintdef ของ CHECK ที่เขียนว่า reply_state IS NOT NULL ให้ข้อความแบบนี้ —
+    //   ชื่อและสถานะ validated ถูก แต่ข้อความบอกว่าไม่จำกัดค่าใด ๆ ตัวตรวจต้องจับได้
+    const c = healthy();
+    c.constraints[0]!.definition = 'CHECK ((reply_state IS NOT NULL))';
+    expect(run(c).problems[0]).toContain('ต้องจำกัด');
+  });
+});
+
+describe('journalOrderViolations · เวลา ledger ที่ runner ใช้', () => {
+  it('journal ที่ when เพิ่มขึ้นตามลำดับ → ไม่มีปัญหา', () => {
+    expect(journalOrderViolations([
+      { tag: '0021', when: 100 },
+      { tag: '0022', when: 200 },
+      { tag: '0023', when: 300 },
+    ])).toEqual([]);
+  });
+
+  it('journal ที่ when ถอยหลัง (0022 ก่อน 0021) → ระบุ tag ที่ผิดลำดับ', () => {
+    // § ตรงกับ _journal.json จริง: 0022_queue_bookings มี when=1791485406301
+    //   ต่ำกว่า 0021_feedback_rating_check=1791913156179 ทำให้ runner ข้าม 0022 เมื่อ ledger อยู่ที่ 0021
+    expect(journalOrderViolations([
+      { tag: '0021', when: 1_791_913_156_179 },
+      { tag: '0022', when: 1_791_485_406_301 },
+      { tag: '0023', when: 1_792_180_161_657 },
+    ])).toEqual(['0022']);
+  });
+
+  it('ledger created_at ต่ำกว่า journal high-water → runner จะ apply migration ค้างซ้ำ', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46', createdAt: 1_000 }, { hash: 'h47', createdAt: 1_000 }];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGRATIONS,
+      journal: [{ tag: '0046_x', when: 2_000 }, { tag: '0047_y', when: 3_000 }],
+      mode: 'migrated',
+    });
+    expect(r.problems.join('|')).toContain('high-water');
+  });
+
+  it('ledger created_at สูงกว่า journal high-water และ hash ครบ → ผ่าน', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46', createdAt: 3_000 }, { hash: 'h47', createdAt: 3_000 }];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGRATIONS,
+      journal: [{ tag: '0046_x', when: 2_000 }, { tag: '0047_y', when: 3_000 }],
+      mode: 'migrated',
+    });
+    expect(r.problems).toEqual([]);
+  });
+
+  it('ledger รุ่นเก่าที่ไม่มี created_at → ข้ามการเทียบเวลา ไม่ถือว่าผ่านหรือไม่ผ่าน', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46' }, { hash: 'h47' }];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGRATIONS,
+      journal: [{ tag: '0046_x', when: 2_000 }],
+      mode: 'migrated',
+    });
+    expect(r.problems).toEqual([]);
+  });
+
+  it('คำสั่งที่ต้องการไม่มี journal → ยังรายงานเหมือนเดิม ไม่พังด้วย undefined', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46' }];
+    const r = evaluateSchema({ catalog: c, requiredMigrations: MIGRATIONS, mode: 'migrated' });
+    expect(r.problems).toEqual(['ledger ไม่มี migration 0047_y']);
   });
 });

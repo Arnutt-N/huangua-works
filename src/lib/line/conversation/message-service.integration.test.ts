@@ -68,6 +68,54 @@ afterAll(async () => {
   await closeDb();
 });
 
+describe('recordInboundMessage · broadcast หลัง commit', () => {
+  test('transaction rollback → ต้องไม่มี broadcast ใด ๆ หลุดออกไป', async () => {
+    // § เดิม broadcast ยิงระหว่าง transaction — ถ้า rollback จอเจ้าหน้าที่จะเห็นข้อความที่ไม่มีใน DB
+    const db = await getDb();
+    const id = await createConv('bot_active');
+    const collected: string[] = [];
+
+    await expect(db.transaction(async (tx) => {
+      await recordInboundMessage(tx, {
+        conversationId: id,
+        mode: 'bot_active',
+        messageType: 'text',
+        textContent: 'ข้อความที่จะ rollback',
+        locationData: null,
+        lineMessageId: `it-rollback-${Date.now()}`,
+      }, (fn) => collected.push('queued'));
+      throw new Error('บังคับ rollback');
+    })).rejects.toThrow('บังคับ rollback');
+
+    // § ยังไม่ถูกเรียกจนกว่า transaction จะ commit
+    expect(collected).toEqual(['queued']);
+    expect(vi.mocked(broadcast)).not.toHaveBeenCalled();
+    expect(await loadMessages(id)).toHaveLength(0);
+  });
+
+  test('transaction commit → broadcast ทำงานหลัง commit (caller flush)', async () => {
+    const db = await getDb();
+    const id = await createConv('bot_active');
+    const after: (() => void)[] = [];
+
+    await db.transaction(async (tx) => {
+      await recordInboundMessage(tx, {
+        conversationId: id,
+        mode: 'bot_active',
+        messageType: 'text',
+        textContent: 'ข้อความที่ commit',
+        locationData: null,
+        lineMessageId: `it-commit-${Date.now()}`,
+      }, (fn) => after.push(fn));
+    });
+    // § ยังไม่ยิง — caller ต้องเรียกฟังก์ที่เก็บไว้หลัง commit
+    expect(vi.mocked(broadcast)).not.toHaveBeenCalled();
+    after.forEach((fn) => fn());
+    expect(vi.mocked(broadcast).mock.calls.map(([e]) => e.type)).toEqual(['new_message', 'conversation_update']);
+    expect(await loadMessages(id)).toHaveLength(1);
+  });
+});
+
 describe('recordInboundMessage', () => {
   test('bot_active: บันทึกข้อความ + last message + unread=0 + broadcast new_message แล้ว conversation_update', async () => {
     const db = await getDb();

@@ -1,13 +1,60 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BANGKOK_DAY_VERSION,
   bangkokDateKey,
   dailyCountsFromSnapshot,
+  isDailySnapshot,
+  monthOverMonthChange,
   shiftBangkokDateKey,
   summarizeTrendWindows,
   deriveStatusStats,
   statusCountsFromSnapshot,
   totalCasesFromSnapshot,
 } from './stats';
+
+describe('monthOverMonthChange · เปอร์เซ็นต์เทียบเดือนจากข้อมูลที่ครบ', () => {
+  const complete = {
+    recentIntakeVelocity: 0,
+    currentMonthIntake: 30,
+    previousMonthIntake: 20,
+    missing7Days: 0,
+    missingCurrent30Days: 0,
+    missingPrevious30Days: 0,
+  };
+
+  it('ข้อมูลครบทั้งสองช่วง → คำนวณเปอร์เซ็นต์', () => {
+    expect(monthOverMonthChange(complete)).toEqual({ pct: 50, direction: 'up' });
+  });
+
+  it('ช่วงปัจจุบันขาด 29 วัน → ไม่รายงาน +100% หลอก', () => {
+    // § เคสจากรีวิว: ย้อนหลัง 30 วันครบ แต่ช่วงปัจจุบันมีแค่วันนี้ → ไม่มีข้อมูล = ไม่เทียบ
+    expect(monthOverMonthChange({ ...complete, missingCurrent30Days: 29 })).toBeNull();
+  });
+
+  it('ช่วงก่อนขาดวัน → ไม่เทียบเช่นกัน', () => {
+    expect(monthOverMonthChange({ ...complete, missingPrevious30Days: 1 })).toBeNull();
+  });
+
+  it('ฐานเป็นศูนย์จริง (ข้อมูลครบ) → งดเช่นกัน ไม่ใช่ +100%', () => {
+    expect(monthOverMonthChange({ ...complete, previousMonthIntake: 0 })).toBeNull();
+  });
+
+  it('ลดลง → direction down พร้อมค่าลบ', () => {
+    expect(monthOverMonthChange({ ...complete, currentMonthIntake: 10 })).toEqual({ pct: -50, direction: 'down' });
+  });
+});
+
+describe('isDailySnapshot · version นิยาม metric', () => {
+  const meta = (dayVersion: number) => ({ dayVersion, statusCounts: { received: 1, closed: 1, rejected: 0, inProgress: 0 } });
+
+  it('version ปัจจุบัน = daily', () => {
+    expect(isDailySnapshot(meta(BANGKOK_DAY_VERSION))).toBe(true);
+  });
+
+  it('version เก่า (v2 ที่นับ closed_at ทุกสถานะ) → ไม่ใช่ daily', () => {
+    expect(isDailySnapshot(meta(BANGKOK_DAY_VERSION - 1))).toBe(false);
+  });
+});
 
 describe('deriveStatusStats · มาตรฐานจาก Excel และ state machine', () => {
   it('ยอดทั้งหมด = ทุกสถานะ ไม่ใช่เฉพาะ received', () => {

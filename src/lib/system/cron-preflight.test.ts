@@ -68,4 +68,32 @@ describe('runCronPreflight', () => {
     const r = await runCronPreflight({ ...opts, devMode: true, fetcher: scripted(t) });
     expect(r.failed).toBe(true);
   });
+
+  it('probe รันพร้อมกันแบบจำกัด ไม่เกิน 4 ตัวที่ค้างพร้อมกัน', async () => {
+    // § เดิมยิงต่อคิว 8 จุด × timeout 5 วินาที; ตอนนี้ต้องมี overlap แต่ไม่เกินเพดาน
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetcher: CronProbeFetch = async (url) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { status: url.includes('ping') ? 200 : 401 };
+    };
+    const r = await runCronPreflight({ ...opts, fetcher });
+    expect(r.failed).toBe(false);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
+
+  it('ผลยังเรียงตามรายการ probe แม้เสร็จไม่ตามลำดับ', async () => {
+    const fetcher: CronProbeFetch = async (url) => {
+      // ping ตอบช้าสุด — ถ้าไม่เก็บตาม index ผลจะย้ายไปอยู่ท้าย
+      await new Promise((r) => setTimeout(r, url.includes('ping') ? 20 : 1));
+      return { status: url.includes('ping') ? 200 : 401 };
+    };
+    const r = await runCronPreflight({ ...opts, fetcher });
+    expect(r.routes[0]!.route).toBe('/api/cron/ping?health=1');
+    expect(r.routes).toHaveLength(1 + MUTATING_CRON_JOBS.length);
+  });
 });

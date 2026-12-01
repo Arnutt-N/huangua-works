@@ -7,6 +7,8 @@ import { validateEnv } from './verify-env';
 import { probeProvider } from '../src/lib/system/probe';
 import { getLiffId } from '../src/lib/liff/config';
 import { runCronPreflight } from '../src/lib/system/cron-preflight';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 
 // โหลด .env.local ก่อน แล้ว fallback เป็น .env
 config({ path: '.env.local', override: false });
@@ -85,6 +87,20 @@ async function main() {
   } catch (err) {
     console.log(`  [FAIL] ไม่สามารถเชื่อมต่อฐานข้อมูลได้: ${String(err)}`);
     criticalFailure = true;
+  }
+
+  // 2b. ตรวจ schema/migration ของฐานเป้าหมายเดียวกับที่จะ deploy — connectivity ผ่านไม่ได้แปลว่า schema ตรง
+  // § เดิม "DB ต่อได้" ถูกอ่านเป็น "พร้อม deploy" ทั้งที่ migration ขาดหรือ ledger ถูก apply ซ้ำได้
+  console.log('\n[SECTION 2b] Schema และ migration ของฐานปลายทาง (verify-schema)');
+  {
+    const schemaCheck = spawnSync(process.execPath, [join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'scripts/verify-schema.ts'], {
+      env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? '' },
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    const output = `${schemaCheck.stdout ?? ''}${schemaCheck.stderr ?? ''}`.trim();
+    for (const line of output.split(/\r?\n/).filter(Boolean)) console.log(`  ${line}`);
+    if (schemaCheck.status !== 0) criticalFailure = true;
   }
 
   // 3. ตรวจสอบ Upstash Redis
