@@ -26,6 +26,18 @@ describe('runCronPreflight', () => {
     expect(r.routes.every((x) => x.status === 'pass')).toBe(true);
   });
 
+  it('baseUrl ที่ลงท้ายด้วย / → ต่อ path เป็น /api/... ไม่ใช่ //api/...', async () => {
+    const seen: string[] = [];
+    const fetcher: CronProbeFetch = async (url) => {
+      seen.push(url);
+      return { status: url.includes('/ping?health=1') ? 200 : 401 };
+    };
+    const r = await runCronPreflight({ ...opts, baseUrl: 'https://huangua.go.th/', fetcher });
+    expect(r.failed).toBe(false);
+    expect(seen.every((url) => !url.includes('//api/'))).toBe(true);
+    expect(seen[0]).toBe('https://huangua.go.th/api/cron/ping?health=1');
+  });
+
   it('ping โยน exception → ล้ม ไม่ใช่ข้าม', async () => {
     const t = allGood();
     t['/api/cron/ping?health=1'] = new Error('ECONNREFUSED');

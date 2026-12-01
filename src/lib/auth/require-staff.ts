@@ -2,7 +2,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
-import { auth, signOut } from '@/auth';
+import { auth } from '@/auth';
 import { getDb } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
 import { users } from '@/lib/db/schema';
@@ -152,7 +152,7 @@ async function resolveStaff(allowedRoles?: readonly UserRole[]): Promise<StaffRe
  * - อ่าน session จาก JWT cookie (auth())
  * - re-fetch user row จาก DB เพื่อตรวจ role/isActive แบบสด (defense-in-depth)
  *   (JWT เป็น snapshot ตอน login — role/isActive เปลี่ยนกลางคันจะไม่เห็นใน JWT)
- * - ถ้าไม่ผ่าน: signOut + audit + redirect '/admin/login'
+ * - ถ้าไม่ผ่าน: audit + redirect (401/403 ผ่าน requireStaffApi; หน้าเว็บไป clear-session)
  * - ถ้าผ่าน: คืน StaffContext (user + ipAddress + userAgent)
  *
  * @param allowedRoles optional whitelist — ถ้าระบุ จะเช็คเพิ่มว่า role อยู่ใน list
@@ -169,10 +169,11 @@ export async function requireStaff(allowedRoles?: readonly UserRole[]): Promise<
     redirect('/admin'); // ไม่ใช่ login — ส่งกลับ dashboard เพราะ login ผ่านแล้ว
   }
 
-  // § session หมดอายุ/ถูกระงับ แต่ cookie 30d อาจยังค้างอยู่ — ต้อง signOut ล้าง cookie
-  // ก่อน redirect กัน unauthorized เห็น cookie แล้ว bounce กลับ (H1)
-  await signOut({ redirect: false });
-  redirect('/admin/login');
+  // § Server Component render แก้ cookie ไม่ได้ — Next 16 โยน ReadonlyRequestCookiesError
+  //   เดิม signOut() ตรงนี้ทำให้ redirect ไม่เกิด และ cookie ยังอยู่ → authorized() เด้ง
+  //   /admin/login กลับ /admin เป็นลูปไม่จบ (ผู้ใช้ที่ถูกระงับ/เปลี่ยนรหัสออกไม่ได้)
+  //   ส่งไป Route Handler ที่ล้าง cookie ได้ตามกฎ แล้วค่อยกลับหน้า login
+  redirect('/api/auth/clear-session');
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   dailyCountsFromSnapshot,
   isDailySnapshot,
   monthOverMonthChange,
+  monthOverMonthLabel,
   shiftBangkokDateKey,
   summarizeTrendWindows,
   deriveStatusStats,
@@ -41,6 +42,31 @@ describe('monthOverMonthChange · เปอร์เซ็นต์เทีย�
 
   it('ลดลง → direction down พร้อมค่าลบ', () => {
     expect(monthOverMonthChange({ ...complete, currentMonthIntake: 10 })).toEqual({ pct: -50, direction: 'down' });
+  });
+});
+
+describe('monthOverMonthLabel · บอกสาเหตุที่งดเทียบให้ตรง', () => {
+  const complete = {
+    recentIntakeVelocity: 0,
+    currentMonthIntake: 30,
+    previousMonthIntake: 20,
+    missing7Days: 0,
+    missingCurrent30Days: 0,
+    missingPrevious30Days: 0,
+  };
+
+  it('ข้อมูลครบและเทียบได้ → label ปกติ', () => {
+    expect(monthOverMonthLabel(complete)).toBe('เทียบกับเดือนที่ผ่านมา');
+  });
+
+  it('ข้อมูลครบ 60 วันแต่เดือนก่อนไม่มีเรื่อง → ห้ามขึ้น "ข้อมูลไม่ครบ 0 วัน"', () => {
+    const label = monthOverMonthLabel({ ...complete, previousMonthIntake: 0 });
+    expect(label).toBe('เดือนก่อนไม่มีเรื่องรับ — งดเทียบเดือน');
+    expect(label).not.toContain('ไม่ครบ 0 วัน');
+  });
+
+  it('วันขาด → บอกจำนวนวันที่ขาด', () => {
+    expect(monthOverMonthLabel({ ...complete, missingPrevious30Days: 4 })).toBe('ข้อมูลไม่ครบ 4 วัน — งดเทียบเดือน');
   });
 });
 

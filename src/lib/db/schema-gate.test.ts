@@ -138,6 +138,32 @@ describe('evaluateSchema', () => {
     c.constraints[0]!.definition = 'CHECK ((reply_state IS NOT NULL))';
     expect(run(c).problems[0]).toContain('ต้องจำกัด');
   });
+
+  it('CHECK ที่ตามด้วย OR true (tautology) มี literal ครบแต่ต้องถูกปฏิเสธ', () => {
+    const c = healthy();
+    c.constraints[0]!.definition =
+      "CHECK (((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text])) OR true))";
+    expect(run(c).problems[0]).toContain('tautology');
+  });
+
+  it('CHECK แบบปฏิเสธ <> ALL มี literal ครบแต่ต้องถูกปฏิเสธ', () => {
+    const c = healthy();
+    c.constraints[0]!.definition =
+      "CHECK (((reply_state)::text <> ALL (ARRAY['pending'::text, 'none'::text, 'expired'::text])))";
+    expect(run(c).problems[0]).toContain('tautology');
+  });
+
+  it('ledger มี created_at เป็น NULL → runner will re-apply ทุก migration ต้องถูกปฏิเสธ', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46', createdAt: 2_000 }, { hash: 'h47', createdAt: null }];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGRATIONS,
+      journal: [{ tag: '0046_x', when: 2_000 }, { tag: '0047_y', when: 3_000 }],
+      mode: 'migrated',
+    });
+    expect(r.problems.join('|')).toContain('created_at เป็น NULL');
+  });
 });
 
 describe('journalOrderViolations · เวลา ledger ที่ runner ใช้', () => {
@@ -150,8 +176,9 @@ describe('journalOrderViolations · เวลา ledger ที่ runner ใช�
   });
 
   it('journal ที่ when ถอยหลัง (0022 ก่อน 0021) → ระบุ tag ที่ผิดลำดับ', () => {
-    // § ตรงกับ _journal.json จริง: 0022_queue_bookings มี when=1791485406301
-    //   ต่ำกว่า 0021_feedback_rating_check=1791913156179 ทำให้ runner ข้าม 0022 เมื่อ ledger อยู่ที่ 0021
+    // § เคสจริงในอดีต: 0022_queue_bookings มี when ต่ำกว่า 0021_feedback_rating_check
+    //   ทำให้ runner ข้าม 0022 เมื่อ ledger อยู่ที่ 0021 — journal จริงถูกซ่อมแล้ว
+    //   (drizzle-snapshot.test.ts pin ลำดับจริง) แต่ฟังก์ชันต้องจับการถอยหลังได้เสมอ
     expect(journalOrderViolations([
       { tag: '0021', when: 1_791_913_156_179 },
       { tag: '0022', when: 1_791_485_406_301 },

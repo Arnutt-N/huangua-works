@@ -286,6 +286,60 @@ describe('case notification outbox · ฐานจริง', () => {
     expect(result).toMatchObject({ pending: 1, sent: 0, inconclusive: 1 });
   });
 
+  it('ทั้งสองช่องตอบ 503 ชัดเจน → pending ปกติ ไม่ใช่ inconclusive', async () => {
+    // § explicit retryable ไม่ใช่ fail-open: provider ตอบมาแล้วว่ารับไม่ได้ชั่วคราว
+    const db = await getDb();
+    notifyControl.deliveries = [
+      { channel: 'telegram', status: 'failed', retryable: true, error: 'HTTP 503' },
+      { channel: 'discord', status: 'failed', retryable: true, error: 'HTTP 503' },
+    ];
+    const payload = input({ title: `dual-503 ${RUN}`, cid: `88${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+
+    const result = await dispatchPendingCaseNotifications();
+
+    expect(result).toMatchObject({ pending: 1, sent: 0, inconclusive: 0 });
+  });
+
+  it('ช่องเดียวเงียบหาย อีกช่องสำเร็จ → นับ inconclusive ของช่องที่เงียบ', async () => {
+    // § เดิมเงื่อนไขต้องไม่มีช่องไหน settled ครบทุกช่องจึงนับ — ช่องเดียวที่หายไปหลุดการนับ
+    const db = await getDb();
+    notifyControl.deliveries = [{ channel: 'telegram', status: 'sent' }];
+    const payload = input({ title: `one-silent ${RUN}`, cid: `87${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+
+    const result = await dispatchPendingCaseNotifications();
+
+    expect(result).toMatchObject({ pending: 1, inconclusive: 1 });
+  });
+
+  it('pending เต็ม limit + มีแถว sending ที่ lease หมด → ยังกู้แถวค้างได้ (ไม่อดเพราะ budget 0)', async () => {
+    // § เดิม claim pending ก่อนจน budget = limit - rows.length = 0 แล้วแถว sending ค้างไม่เคยถูกกู้
+    const db = await getDb();
+    const payload = input({ title: `starvation ${RUN}`, cid: `86${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+    const stuck = await db.transaction((tx) => createCaseInTx(tx, input({ title: `stuck ${RUN}`, cid: `85${RUN}`.slice(0, 13).padEnd(13, '0') })));
+    if (!stuck.ok) throw new Error('create failed');
+    createdCaseIds.push(stuck.caseId);
+    await db.update(caseNotifications).set({
+      status: 'sending',
+      leaseOwner: 'dead-worker',
+      claimedUntil: new Date(Date.now() - 60_000),
+    }).where(eq(caseNotifications.caseId, stuck.caseId));
+
+    await dispatchPendingCaseNotifications(2);
+
+    const [stuckRow] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, stuck.caseId));
+    expect(stuckRow!.status).not.toBe('sending');
+    expect(stuckRow!.attempts).toBeGreaterThan(0);
+  });
+
   it('ส่งสำเร็จบางช่องทาง (หนึ่ง sent หนึ่ง skipped) → sent', async () => {
     const db = await getDb();
     notifyControl.deliveries = [

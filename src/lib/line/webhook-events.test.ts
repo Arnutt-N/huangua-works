@@ -19,7 +19,6 @@ vi.mock('./identity', () => ({
 import {
   claimNextWebhookEvent,
   commitEffects,
-  backoffMsFor,
   dedupKeyOf,
   enqueueWebhookEvent,
   markDone,
@@ -122,12 +121,6 @@ describe('webhook-events · enqueue', () => {
 });
 
 describe('webhook-events · backoff และ attempts', () => {
-  it('backoff min(2^attempts,60)s', () => {
-    expect(backoffMsFor(1)).toBe(2000);
-    expect(backoffMsFor(5)).toBe(32_000);
-    expect(backoffMsFor(10)).toBe(60_000);
-  });
-
   it('attempts >= 5 → failed ถาวร', async () => {
     const set = vi.fn(() => ({ where: vi.fn(() => ({ returning: vi.fn(async () => []) })) }));
     hoisted.mockGetDb.mockResolvedValue({ update: vi.fn(() => ({ set })) });

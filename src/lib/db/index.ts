@@ -15,17 +15,32 @@ import * as schema from './schema';
 let dbInstance: PostgresJsDatabase<typeof schema> | null = null;
 let pgClient: postgres.Sql | null = null;
 
+// § dev HMR สร้าง module ใหม่ทุกครั้ง — cache pool บน globalThis กัน pool รั่วใน `next dev`
+const globalForDb = globalThis as unknown as {
+  __huanguaDb?: { sql: postgres.Sql; db: PostgresJsDatabase<typeof schema> };
+};
+
 export async function getDb(): Promise<PostgresJsDatabase<typeof schema>> {
   if (dbInstance) return dbInstance;
+
+  if (process.env.NODE_ENV !== 'production' && globalForDb.__huanguaDb) {
+    pgClient = globalForDb.__huanguaDb.sql;
+    dbInstance = globalForDb.__huanguaDb.db;
+    return dbInstance;
+  }
 
   const url = process.env.DATABASE_URL;
   if (!url) {
     throw new Error('DATABASE_URL is not set (expected postgresql://...)');
   }
 
-  // prepare=true รวม parse cache; max=10 จำกัด pool; ssl ตาม connection string
-  pgClient = postgres(url, { max: 10, prepare: true });
+  // § prepare:false — production ต่อผ่าน Supabase Transaction Pooler (port 6543) ตาม DEPLOY.md
+  //   prepared statement ผูกกับ backend session เดียว พอ pooler สลับ session จะได้
+  //   "prepared statement ... does not exist/already exists" — ต้องปิดทั้งระบบ
+  // § idle_timeout/connect_timeout กัน serverless ค้าง connection หลังฟังก์ชันจบ
+  pgClient = postgres(url, { max: 10, prepare: false, idle_timeout: 20, connect_timeout: 10 });
   dbInstance = drizzle(pgClient, { schema });
+  if (process.env.NODE_ENV !== 'production') globalForDb.__huanguaDb = { sql: pgClient, db: dbInstance };
 
   return dbInstance;
 }
@@ -38,6 +53,7 @@ export async function closeDb(): Promise<void> {
     await pgClient.end();
     pgClient = null;
     dbInstance = null;
+    delete globalForDb.__huanguaDb;
   }
 }
 

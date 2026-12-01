@@ -71,8 +71,7 @@ describe('validateEnv', () => {
     expect(errors.filter((e) => e.includes('สั้นเกิน'))).toHaveLength(5);
   });
 
-  it('validates optional groups correctly (none, full, and partial)', () => {
-    // None set: pass
+  it('validates optional groups correctly (none, full, and partial)', () => {    // None set: pass
     const resNone = validateEnv(VALID_DEV_ENV, false);
     expect(resNone.errors).toHaveLength(0);
 
@@ -115,5 +114,17 @@ describe('validateEnv', () => {
     const resProdValid = validateEnv(envProdValid, true);
     expect(resProdValid.errors).toHaveLength(0);
     expect(resProdValid.warnings).toHaveLength(0);
+  });
+
+  it('LINE_ID_HMAC_KEY ใช้ค่าเดียวกับ CID_HMAC_KEY → error', () => {
+    const env = { ...VALID_DEV_ENV, LINE_ID_HMAC_KEY: VALID_DEV_ENV.CID_HMAC_KEY };
+    const { errors } = validateEnv(env, false);
+    expect(errors.some((e) => e.includes('LINE_ID_HMAC_KEY') && e.includes('CID_HMAC_KEY'))).toBe(true);
+  });
+
+  it('AUTH_URL production ที่ลงท้ายด้วย / → error (URL ต่อ path กลายเป็น //)', () => {
+    const env = { ...VALID_DEV_ENV, AUTH_URL: 'https://huangua.go.th/', SMTP_HOST: 'smtp.resend.com' };
+    const { errors } = validateEnv(env, true);
+    expect(errors.some((e) => e.includes('AUTH_URL') && e.includes('ลงท้ายด้วย /'))).toBe(true);
   });
 });

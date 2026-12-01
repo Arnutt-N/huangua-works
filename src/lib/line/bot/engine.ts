@@ -198,6 +198,8 @@ export interface ProcessWebhookResult {
   retried: number;
   failed: number;
   deferred: number;
+  /** § token ใช้ไม่ได้ (400/401/403) — reply ไม่ถึงผู้ใช้ ห้ามนับรวม done */
+  expired: number;
   /** § เสีย lease ก่อนได้ทำงาน — แยกจาก deferred เพราะงานยังไม่ถูกใครทำ */
   lostOwnership: number;
 }
@@ -211,7 +213,7 @@ export async function processWebhookEvents(
   limit = 20,
   transport: LineTransport = httpLineTransport,
 ): Promise<ProcessWebhookResult> {
-  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, lostOwnership: 0 };
+  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, expired: 0, lostOwnership: 0 };
   let claimed = await claimNextWebhookEvent(limit);
   // § ดึงรอบถัดไปหลังทุก claim — webhook เดียวอาจมี event หลายตัวของผู้ใช้เดิม
   //   predecessor filter กัน event ที่สองไว้ ถ้าหยุดที่ snapshot แรกจะรอ cron 5 นาที
@@ -253,6 +255,7 @@ export async function processWebhookEvents(
     //   เดิมนับ done ทุกครั้งที่ processOne คืนค่า ทำให้ event ที่เสีย lease ก่อนเริ่มงานถูกนับเป็น done
     if (outcome.kind === 'done') result.done++;
     else if (outcome.kind === 'lost-ownership') result.lostOwnership++;
+    else if (outcome.kind === 'expired') result.expired++;
     else result.deferred++;
     }
     // § ตรวจเพดานก่อน claim รอบถัดไป — เดิม claim ท้ายลูปแม้ครบเพดาน ทำให้ event ที่ 6
@@ -283,7 +286,7 @@ export async function releaseLease(id: string, owner: string, claimedAttempts?: 
   return rows.length > 0;
 }
 
-type ProcessOneOutcome = { kind: 'done' | 'deferred' | 'lost-ownership' };
+type ProcessOneOutcome = { kind: 'done' | 'deferred' | 'lost-ownership' | 'expired' };
 
 async function processOne(
   row: WebhookEventRow,
@@ -310,13 +313,10 @@ async function processOne(
       if (!await expireReply(row.id, owner)) return { kind: 'lost-ownership' };
       return { kind: 'done' };
     }
-    if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
     // § recovery path: pendingReplies คือชุดที่เก็บไว้ในแถวจริง (ต่างจาก path หลัง commit)
+    //   — lease ต่ออายุไปแล้วตอนต้น processOne ไม่มี I/O ระหว่างนั้นจึงไม่ต้อง renew ซ้ำ
     return { kind: await dispatchReply(row, transport, owner, row.pendingReplies) };
   }
-
-  // § ต่ออายุอีกครั้งหลัง network I/O ของ reply ก่อนเข้า effects transaction
-  if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   // § restore เป็น read-only — ทำนอก tx เพื่อเอา raw id ไป prepare I/O โดยไม่ครอง connection/lock
   const restored = await restoreEvent(db, row);
@@ -358,7 +358,9 @@ async function processOne(
  * § ส่ง reply แล้วปิด event — แยก HTTP error ที่ token ใช้ไม่ได้ออกจาก error ชั่วคราว
  *   เดิม error ทุกชนิดถูกส่ง markFailed เหมือนกัน ทำให้ 400/401 (token หมดอายุ) ถูก retry
  *   ซ้ำจนหมด attempts แล้วค่อย expire — เกินจำนวนที่ LINE อนุญาตและไม่จบงาน
- *   คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
+ * § คืน 'expired' ไม่ใช่ 'done' — token ที่ใช้ไม่ได้คือ reply ที่ผู้ใช้ไม่ได้รับ ต้องเห็นในผลรวม
+ *   (เดิม 401 ทั้งระบบถูกรายงาน done 1 failed 0) และต้อง log ให้เห็นว่า LINE ปฏิเสธ
+ * คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
  */
 async function dispatchReply(
   row: WebhookEventRow,
@@ -370,7 +372,11 @@ async function dispatchReply(
     await transport.reply(row.replyToken!, messages.slice(0, 5));
   } catch (error) {
     if (isPermanentReplyError(error)) {
-      return await expireReply(row.id, owner) ? 'done' : 'lost-ownership';
+      console.error('[line-webhook] reply token unusable', {
+        id: row.id,
+        status: error instanceof LineApiError ? error.status : 'unknown',
+      });
+      return await expireReply(row.id, owner) ? 'expired' : 'lost-ownership';
     }
     throw error;
   }
@@ -534,7 +540,7 @@ async function handleMessageEvent(
     return routeToStaffWhileBotDisabled(db, conversationId, afterCommit);
   }
 
-  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId);
+  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit);
   if (routed.state !== undefined) await updateBotState(db, lineUserPk, routed.state);
   await persistBotReplies(db, conversationId, routed.replies);
   return routed.replies;
@@ -562,8 +568,11 @@ export async function routeBotMessage(
   lineUserPk: string,
   conversationId: string,
   now: Date = new Date(),
+  afterCommit: AfterCommit = runNow,
 ): Promise<{ replies: LineOutgoingMessage[]; state?: CaseFlowState | null }> {
-  // § routeBotMessage เป็น pure decision — ห้ามเขียน botState เอง (เขียนตอน commitEffects เท่านั้น)
+  // § ตัดสินใจ route อย่างเดียว — ห้ามเขียน botState ที่นี่ (เขียนตอน commitEffects เท่านั้น)
+  //   ข้อยกเว้นเดียวคือ handoff ที่เรียก changeMode ผ่าน triggerHandoff พร้อม afterCommit
+  //   (SSE ถูก defer จน commit) — ไม่ใช่ pure function ตามชื่อเดิม
   if (!text) {
     if (event.message.type === 'location') {
       const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
@@ -631,7 +640,7 @@ export async function routeBotMessage(
     if (!isWithinBusinessHours(hours, now)) {
       return { replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
     }
-    return { replies: await triggerHandoff(db, conversationId) };
+    return { replies: await triggerHandoff(db, conversationId, afterCommit) };
   }
 
   return { replies: [{

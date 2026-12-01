@@ -2,8 +2,8 @@
  * Placeholder email ของผู้ใช้สาย LINE — รูปแบบ `line-<localPart>@placeholder.local`
  *
  * § contract ที่ต้องตรงกันสองทิศทาง: src/lib/cases/intake.ts ใช้สร้าง email ตอน
- * resolveSubmitter ส่วน scripts/backfill-line-links.ts ใช้ parse กลับเป็น lineUserId
- * (เดิม format ถูกเขียนซ้ำสองที่ — ถ้าเปลี่ยนที่เดียว script backfill จะพังเงียบ ๆ)
+ * resolveSubmitter และ resolveRawLineId ใช้ parse กลับเป็น lineUserId
+ * (เดิม format ถูกเขียนซ้ำสองที่ — ถ้าเปลี่ยนที่เดียวจะพังเงียบ ๆ)
  */
 
 const EMAIL_PREFIX = 'line-';

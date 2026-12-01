@@ -30,7 +30,7 @@ repo นี้ **รันแค่ `next dev` อย่างเดียวไ
 # 1. Docker Desktop ต้องรันอยู่ — ถ้า `docker ps` error ให้เปิด Docker Desktop ก่อน
 docker ps
 
-# 2. เอา Postgres + Redis + up-redis ขึ้น (map port 5433 และ 8081 ออก host)
+# 2. เอา Postgres + Redis + up-redis ขึ้น (map port 5433 และ 8080 ออก host)
 docker compose up -d postgres redis up-redis
 
 # 3. push schema (idempotent) + seed ข้อมูล baseline

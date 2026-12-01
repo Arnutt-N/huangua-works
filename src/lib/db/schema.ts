@@ -109,7 +109,6 @@ export const users = pgTable(
     passwordVersion: integer('password_version').notNull().default(1),
   },
   (table) => ({
-    emailIdx: index('users_email_idx').on(table.email),
     roleIdx: index('users_role_idx').on(table.role),
     deptIdx: index('users_department_id_idx').on(table.departmentId),
     orgIdx: index('users_org_id_idx').on(table.orgId),
@@ -138,7 +137,6 @@ export const passwordResetTokens = pgTable(
   },
   (table) => ({
     userIdIdx: index('password_reset_tokens_user_id_idx').on(table.userId),
-    tokenHashIdx: index('password_reset_tokens_token_hash_idx').on(table.tokenHash),
     expiresAtIdx: index('password_reset_tokens_expires_at_idx').on(table.expiresAt),
   })
 );
@@ -164,7 +162,6 @@ export const departments = pgTable(
     orgId: text('org_id').notNull().default('huangua'),
   },
   (table) => ({
-    slugIdx: index('departments_slug_idx').on(table.slug),
     orgIdx: index('departments_org_id_idx').on(table.orgId),
   })
 );
@@ -191,7 +188,6 @@ export const categories = pgTable(
     orgId: text('org_id').notNull().default('huangua'),
   },
   (table) => ({
-    slugIdx: index('categories_slug_idx').on(table.slug),
     orgIdx: index('categories_org_id_idx').on(table.orgId),
   })
 );
@@ -577,9 +573,6 @@ export const caseStatsDaily = pgTable(
 
     metadata: jsonb('metadata'), // JSON: { refreshedAt, dataSource, etc }
   },
-  (table) => ({
-    dateIdx: index('case_stats_daily_date_idx').on(table.date),
-  })
 );
 
 // ────────────────────────────────────────────────────────────────────────────
