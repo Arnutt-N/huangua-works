@@ -328,6 +328,25 @@ describe('durable LINE webhook events · integration', () => {
     expect((await rowOf(second.id!)).status).toBe('done');
   });
 
+  test('event ใหม่ (ยังไม่เคย commit) → reply ส่ง payload จริง ไม่ใช่ array ว่าง', async () => {
+    // § regression: processOne เคยเรียก dispatchReply(row, ...) โดย row เป็น snapshot ตอน claim
+    //   ที่ pendingReplies = null → transport.reply ได้ messages: [] และ reply token ถูกเผา
+    //   ผู้ใช้ไม่ได้คำตอบเลย เทสต์เดิมครอบเฉพาะ recovery branch ที่ pendingReplies มีค่าอยู่แล้ว
+    const event = messageEvent(`${FIXTURE_PREFIX}U-fresh`, 5);
+    const { id } = await enqueueWebhookEvent(event);
+    OWNED_EVENT_IDS.push(id!);
+
+    const transport = createRecordingTransport();
+    await processWebhookEvents(50, transport);
+
+    const replyCalls = transport.calls.filter((c) => c.kind === 'reply'
+      && c.replyToken === (event as { replyToken?: string }).replyToken);
+    expect(replyCalls).toHaveLength(1);
+    const sent = replyCalls[0]!.kind === 'reply' ? replyCalls[0]!.messages : [];
+    expect(sent.length).toBeGreaterThan(0);
+    expect((await rowOf(id!)).status).toBe('done');
+  });
+
   test('หก event ผู้ใช้เดียว → event ที่ 6 ยัง pending เมื่อครบเพดาน claim (ข้อ 3)', async () => {
     // § เดิม claim ท้ายลูปแม้ครบ MAX_CLAIM_ROUNDS ทำให้ event ที่ 6 ถูก claim เป็น processing
     //   แล้วไม่ประมวลผล รอ lease 60 วินาที — ต้องไม่ถูก claim จนกว่ารอบถัดไปจะเริ่ม

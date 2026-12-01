@@ -311,7 +311,8 @@ async function processOne(
       return { kind: 'done' };
     }
     if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
-    return { kind: await dispatchReply(row, transport, owner) };
+    // § recovery path: pendingReplies คือชุดที่เก็บไว้ในแถวจริง (ต่างจาก path หลัง commit)
+    return { kind: await dispatchReply(row, transport, owner, row.pendingReplies) };
   }
 
   // § ต่ออายุอีกครั้งหลัง network I/O ของ reply ก่อนเข้า effects transaction
@@ -344,7 +345,9 @@ async function processOne(
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   if (replies.length > 0 && row.replyToken) {
-    return { kind: await dispatchReply(row, transport, owner) };
+    // § ส่ง replies ของ commit นี้ — `row` เป็น snapshot ตอน claim ที่ pendingReplies ยังเป็น null เสมอ
+    //   ส่งจาก row จะได้ payload ว่างและเผา reply token ทิ้ง (ผู้ใช้ไม่ได้คำตอบเลย)
+    return { kind: await dispatchReply(row, transport, owner, replies) };
   }
   // § ไม่มี replies หรือไม่มี token (unfollow) → ปิดงานโดยไม่ยิง transport
   if (!await markDone(row.id, owner, replies.length > 0 ? 'expired' : 'none')) return { kind: 'lost-ownership' };
@@ -357,9 +360,14 @@ async function processOne(
  *   ซ้ำจนหมด attempts แล้วค่อย expire — เกินจำนวนที่ LINE อนุญาตและไม่จบงาน
  *   คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
  */
-async function dispatchReply(row: WebhookEventRow, transport: LineTransport, owner: string): Promise<ProcessOneOutcome['kind']> {
+async function dispatchReply(
+  row: WebhookEventRow,
+  transport: LineTransport,
+  owner: string,
+  messages: LineOutgoingMessage[],
+): Promise<ProcessOneOutcome['kind']> {
   try {
-    await transport.reply(row.replyToken!, (row.pendingReplies ?? []).slice(0, 5));
+    await transport.reply(row.replyToken!, messages.slice(0, 5));
   } catch (error) {
     if (isPermanentReplyError(error)) {
       return await expireReply(row.id, owner) ? 'done' : 'lost-ownership';

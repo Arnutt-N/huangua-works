@@ -420,7 +420,8 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
 
     // § ช่องทางที่ขอส่งแต่ไม่มีผลกลับมา (fail-open ให้ retry อีกรอบ) ยังไม่ใช่ "ส่งแล้ว"
     //   tally.inconclusive = จำนวนแถวที่ไม่มีช่องทางใดยืนยันผล แต่ถูกจัดเป็น pending ตามนโยบาย fail-open
-    if (written === 'pending' && unsettledChannels(readSettlements(row.sentChannels)).length === NOTIFY_CHANNELS.length) {
+    //   อ่านจาก outcome.settlements (ผลรอบนี้รวมกับเดิม) ไม่ใช่ row.sentChannels ที่เป็นค่าก่อนเริ่ม
+    if (written === 'pending' && unsettledChannels(outcome.settlements).length === NOTIFY_CHANNELS.length) {
       tally.inconclusive++;
     }
   }
