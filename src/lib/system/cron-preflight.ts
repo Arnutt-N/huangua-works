@@ -39,23 +39,38 @@ export async function runCronPreflight(opts: {
   devMode: boolean;
 }): Promise<CronPreflightResult> {
   const { baseUrl, cronSecret, fetcher, devMode } = opts;
-  const routes: CronRouteResult[] = [];
 
-  const probe = async (route: string, expected: number, init?: { headers?: Record<string, string> }) => {
+  const probe = async (route: string, expected: number, init?: { headers?: Record<string, string> }): Promise<CronRouteResult> => {
     try {
       const res = await fetcher(`${baseUrl}${route}`, init);
-      routes.push(res.status === expected
+      return res.status === expected
         ? { route, status: 'pass', detail: `ตอบ ${res.status} ตามคาด` }
-        : { route, status: 'fail', detail: `คาดหวัง ${expected} แต่ได้ ${res.status}` });
+        : { route, status: 'fail', detail: `คาดหวัง ${expected} แต่ได้ ${res.status}` };
     } catch (error) {
-      routes.push(devMode
+      return devMode
         ? { route, status: 'skipped', detail: `เข้าถึงไม่ได้ (${describeError(error)}) ข้ามเฉพาะโหมด dev` }
-        : { route, status: 'fail', detail: `เข้าถึงไม่ได้ (${describeError(error)})` });
+        : { route, status: 'fail', detail: `เข้าถึงไม่ได้ (${describeError(error)})` };
     }
   };
 
-  await probe('/api/cron/ping?health=1', 200, { headers: { Authorization: `Bearer ${cronSecret}` } });
-  for (const job of MUTATING_CRON_JOBS) await probe(`/api/cron/${job}`, 401);
+  // § probe ทั้งหมดเป็น unauthenticated guard ที่ไม่แตะ DB/worker — รันพร้อมกันแบบจำกัด
+  //   แทนต่อคิว 8 จุด × timeout 5 วินาที (กรณีแย่สุด ~40 วินาที) ลดเพดานรอเมื่อ network ช้า
+  //   เก็บผลตาม index แล้วเรียงตามรายการ probe — ลำดับผลคงเดิมอิสระจากลำดับเสร็จ
+  const probes = [
+    { route: '/api/cron/ping?health=1', expected: 200, init: { headers: { Authorization: `Bearer ${cronSecret}` } } },
+    ...MUTATING_CRON_JOBS.map((job) => ({ route: `/api/cron/${job}`, expected: 401, init: undefined })),
+  ];
+  const results = new Array<CronRouteResult>(probes.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, probes.length) }, async () => {
+    for (let i = next++; i < probes.length; i = next++) {
+      const p = probes[i]!;
+      results[i] = await probe(p.route, p.expected, p.init);
+    }
+  }));
+  const routes = results;
 
   return { routes, failed: routes.some((r) => r.status === 'fail') };
 }
+
+const PROBE_CONCURRENCY = 4;

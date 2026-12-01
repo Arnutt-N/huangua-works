@@ -5,6 +5,7 @@ import { chatConversations, chatMessages, lineUsers } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import type { ConversationMode } from '../chat-modes';
 import { broadcast } from '../sse/broadcaster';
+import { runNow, type AfterCommit } from '../webhook-events';
 import type { LineOutgoingMessage } from '../types';
 import { isHumanHandled } from './modes';
 import type { LineTransport } from './transport';
@@ -99,7 +100,7 @@ function broadcastInbound(args: InboundPayloadArgs): void {
   });
 }
 /** § helper รับ db (หรือ tx) จาก caller — ทุก write ต้องอยู่ในขอบเขต transaction เดียวกับ effects */
-export async function recordInboundMessage(db: DbOrTx, input: InboundMessage): Promise<{ messageId: string; isNew: boolean }> {
+export async function recordInboundMessage(db: DbOrTx, input: InboundMessage, afterCommit: AfterCommit = runNow): Promise<{ messageId: string; isNew: boolean }> {
   const messageId = generateId();
   const preview = input.textContent ?? `[${input.messageType}]`;
 
@@ -139,15 +140,18 @@ export async function recordInboundMessage(db: DbOrTx, input: InboundMessage): P
     })
     .where(eq(chatConversations.id, input.conversationId));
 
-  broadcastInbound({
-    id: messageId,
-    conversationId: input.conversationId,
-    messageType: input.messageType,
-    textContent: input.textContent,
-    mediaUrl: input.mediaUrl ?? null,
-    mediaMetadata: input.mediaMetadata ?? null,
+  // § broadcast หลัง commit — เดิมยิงระหว่าง transaction ถ้า rollback จอเจ้าหน้าที่จะเข้าใจผิด
+  afterCommit(() => {
+    broadcastInbound({
+      id: messageId,
+      conversationId: input.conversationId,
+      messageType: input.messageType,
+      textContent: input.textContent,
+      mediaUrl: input.mediaUrl ?? null,
+      mediaMetadata: input.mediaMetadata ?? null,
+    });
+    broadcast({ type: 'conversation_update', conversationId: input.conversationId, payload: { lastMessageText: preview } });
   });
-  broadcast({ type: 'conversation_update', conversationId: input.conversationId, payload: { lastMessageText: preview } });
 
   return { messageId, isNew: true };
 }
@@ -163,19 +167,22 @@ export async function attachInboundMedia(
   messageType: InboundMessageType,
   mediaUrl: string | null,
   mediaMetadata: Record<string, unknown> | null,
+  afterCommit: AfterCommit = runNow,
 ): Promise<void> {
   await db
     .update(chatMessages)
     .set({ mediaUrl, metadata: mediaMetadata })
     .where(eq(chatMessages.id, messageId));
-  // § broadcast รูปเดิมใช้ shape เดียวกับตอน record — client แทนที่ด้วย id จึงไม่ขึ้นซ้ำ
-  broadcastInbound({
-    id: messageId,
-    conversationId,
-    messageType,
-    textContent: null,
-    mediaUrl,
-    mediaMetadata,
+  // § broadcast หลัง commit เหมือนตอน record — client แทนที่ด้วย id จึงไม่ขึ้นซ้ำ
+  afterCommit(() => {
+    broadcastInbound({
+      id: messageId,
+      conversationId,
+      messageType,
+      textContent: null,
+      mediaUrl,
+      mediaMetadata,
+    });
   });
 }
 

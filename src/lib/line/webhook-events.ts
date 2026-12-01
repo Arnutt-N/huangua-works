@@ -57,6 +57,15 @@ export interface EnqueueResult {
   error?: unknown;
 }
 
+/**
+ * § ช่องที่พัก side effect สาธารณะ (SSE) ไว้จน transaction commit —
+ *   ทำงานหลัง commit หรือถูกทิ้งไปพร้อม rollback
+ */
+export type AfterCommit = (fn: () => void) => void;
+
+/** § default = รันทันที สำหรับ caller ที่ไม่ได้ห่อ transaction */
+export const runNow: AfterCommit = (fn) => fn();
+
 export async function enqueueWebhookEvent(event: LineWebhookEvent): Promise<EnqueueResult> {
   const db = await getDb();
   // § สร้าง identity ก่อน acknowledge — ถ้า worker รีสตาร์ทก่อน process ก็ยังถอด raw id กลับได้

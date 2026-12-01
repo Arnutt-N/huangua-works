@@ -19,6 +19,8 @@ export interface CatalogIndex {
   table: string;
   name: string;
   definition: string;
+  /** เก็บภาพโครงสร้างล่าสุดที่ตรงกับนิยาม — pg_indexes ไม่รายงานค่านี้ */
+  valid?: boolean;
 }
 
 export interface CatalogConstraint {
@@ -31,6 +33,8 @@ export interface CatalogConstraint {
 
 export interface LedgerRow {
   hash: string;
+  /** created_at ของ runner ที่บันทึกแถวนี้ ไม่มีได้ใน ledger รุ่นเก่า */
+  createdAt?: number;
 }
 
 export interface Catalog {
@@ -81,6 +85,11 @@ export interface GateInput {
   catalog: Catalog;
   /** tag → hash ของไฟล์ SQL ที่ runner จะบันทึกลง ledger */
   requiredMigrations: { tag: string; hash: string }[];
+  /**
+   * รายการ entry ทั้งไฟล์ของ _journal.json — runner เทียบ created_at ของ ledger กับ when
+   * แล้ว apply ยอดที่ต่ำกว่าซ้ำ hash อย่างเดียวไม่พอ และ when ที่ไม่เพิ่มขึ้นตามลำดับก็ทำให้ข้าม/apply ซ้ำ
+   */
+  journal?: { tag: string; when: number }[];
   mode: GateMode;
 }
 
@@ -109,6 +118,9 @@ function checkExpectation(e: Expectation, catalog: Catalog): string | null {
   if (e.kind === 'index') {
     const idx = catalog.indexes.find((i) => i.schema === TARGET_SCHEMA && i.table === e.table && i.name === e.name);
     if (!idx) return `${label} (index) ไม่มีใน schema ${TARGET_SCHEMA}`;
+    // § index ที่ indisvalid/indisready เป็น false (หลัง CREATE INDEX CONCURRENTLY ล้ม) ยังปรากฏใน pg_indexes
+    //   แต่ planner ไม่ใช้และ uniqueness ไม่บังคับ — pg_indexes ไม่รายงานจึงต้องอ่าน pg_index และเก็บเป็น valid
+    if (idx.valid === false) return `${label} (index) ไม่ valid — สร้างไม่สำเร็จหรืออยู่ระหว่างสร้าง`;
     if (!idx.definition.includes(e.definitionIncludes)) return `${label} นิยามเป็น ${idx.definition} ต้องมี ${e.definitionIncludes}`;
     return null;
   }
@@ -123,7 +135,21 @@ function checkExpectation(e: Expectation, catalog: Catalog): string | null {
   return null;
 }
 
-export function evaluateSchema({ catalog, requiredMigrations, mode }: GateInput): GateResult {
+/**
+ * § runner ของ drizzle apply เฉพาะ migration ที่ folderMillis (journal `when`) > created_at ล่าสุดใน ledger
+ *   และไม่ตรวจ hash ซ้ำ — journal ที่ when ไม่เพิ่มขึ้นตามลำดับจึงทำให้ runner ข้ามหรือ apply ซ้ำได้เงียบ ๆ
+ */
+export function journalOrderViolations(journal: readonly { tag: string; when: number }[]): string[] {
+  const violations: string[] = [];
+  for (let i = 1; i < journal.length; i++) {
+    if (journal[i]!.when <= journal[i - 1]!.when) {
+      violations.push(journal[i]!.tag);
+    }
+  }
+  return violations;
+}
+
+export function evaluateSchema({ catalog, requiredMigrations, journal, mode }: GateInput): GateResult {
   const problems: string[] = [];
   for (const e of EXPECTATIONS) {
     const problem = checkExpectation(e, catalog);
@@ -140,6 +166,25 @@ export function evaluateSchema({ catalog, requiredMigrations, mode }: GateInput)
       for (const m of requiredMigrations) {
         checked++;
         if (!have.has(m.hash)) problems.push(`ledger ไม่มี migration ${m.tag}`);
+      }
+
+      if (journal && journal.length > 0) {
+        checked++;
+        for (const tag of journalOrderViolations(journal)) {
+          problems.push(`journal when ไม่เพิ่มขึ้นที่ ${tag} — runner จะข้ามหรือ apply migration ซ้ำ`);
+        }
+        // § runner เทียบ created_at ล่าสุดของ ledger กับ when ของทุก entry — ต่ำกว่า high-water คือมี migration ค้าง
+        //   ที่ runner จะ apply ซ้ำ (หรือข้ามถ้าเป็น entry ที่ when ต่ำกว่ายอดเดิม); ledger รุ่นเก่าไม่มี created_at จึงข้ามการเทียบ
+        const createdAts = catalog.ledger
+          .map((r) => r.createdAt)
+          .filter((v): v is number => v !== undefined);
+        if (createdAts.length > 0) {
+          const ledgerHigh = Math.max(...createdAts);
+          const journalHigh = Math.max(...journal.map((j) => j.when));
+          if (ledgerHigh < journalHigh) {
+            problems.push(`ledger created_at ล่าสุด ${ledgerHigh} ต่ำกว่า journal high-water ${journalHigh} — runner จะ apply migration ที่ค้างซ้ำ`);
+          }
+        }
       }
     }
   }

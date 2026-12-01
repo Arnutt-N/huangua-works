@@ -271,6 +271,21 @@ describe('case notification outbox · ฐานจริง', () => {
     expect(Object.keys(row!.sentChannels).sort()).toEqual(['discord', 'telegram']);
   });
 
+  it('ไม่มีช่องทางใดยืนยันผล (fail-open retry) → tally.inconclusive แยกจาก sent', async () => {
+    // § เดิม tally นับเป็น sent ตามนโยบาย fail-open ทำให้ metric หมายความว่าส่งสำเร็จ
+    //   ทั้งที่ไม่มีช่องทางใดตอบกลับ — ต้องแยก inconclusive ออกมา
+    const db = await getDb();
+    notifyControl.deliveries = []; // § ไม่มีผลตอบจากช่องทางใด
+    const payload = input({ title: `no-answer ${RUN}`, cid: `89${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('create failed');
+    createdCaseIds.push(first.caseId);
+
+    const result = await dispatchPendingCaseNotifications();
+
+    expect(result).toMatchObject({ pending: 1, sent: 0, inconclusive: 1 });
+  });
+
   it('ส่งสำเร็จบางช่องทาง (หนึ่ง sent หนึ่ง skipped) → sent', async () => {
     const db = await getDb();
     notifyControl.deliveries = [

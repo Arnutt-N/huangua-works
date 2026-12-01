@@ -16,7 +16,7 @@ import {
   type IntakeConsentVia,
 } from './citizen-access';
 import { notifyNewCase } from '../notify';
-import { decideOutcome, readSettlements, unsettledChannels, type DeliveryOutcome } from '../notify/settlement';
+import { NOTIFY_CHANNELS, decideOutcome, readSettlements, unsettledChannels, type DeliveryOutcome } from '../notify/settlement';
 
 // § lease ครอบระหว่างส่ง — ถ้า worker หยุด รอบถัดไป re-claim เมื่อหมดเวลา (กัน stuck 'sending')
 const CLAIM_LEASE_MS = 60_000;
@@ -281,6 +281,8 @@ export async function dispatchPendingCaseNotifications(limit = 20): Promise<{
   skipped: number;
   failed: number;
   pending: number;
+  /** § แถวที่ไม่มีช่องทางใดยืนยันผล (fail-open retry) — ยังไม่ถือว่าส่งสำเร็จ */
+  inconclusive: number;
 }> {
   const db = await getDb();
   const now = new Date();
@@ -304,7 +306,10 @@ export async function dispatchPendingCaseNotifications(limit = 20): Promise<{
     .where(and(eq(caseNotifications.status, 'pending'), inArray(caseNotifications.id, pendingIds)))
     .returning();
   let rows = claimed;
-  if (rows.length < limit) {
+  // § กัน capacity สำหรับ expired lease — เดิม scan รอบสองทำงานทุก batch แม้ pending เต็ม limit
+  //   แล้ว ทำให้ recovery ถูกเบียดและแถว 'sending' ที่หมด lease ค้างจนกว่าจะได้คิว
+  const recoveryBudget = limit - rows.length;
+  if (recoveryBudget > 0) {
     const stuckIds = db
       .select({ id: caseNotifications.id })
       .from(caseNotifications)
@@ -312,7 +317,7 @@ export async function dispatchPendingCaseNotifications(limit = 20): Promise<{
         eq(caseNotifications.status, 'sending'),
         or(isNull(caseNotifications.claimedUntil), lt(caseNotifications.claimedUntil, now)),
       ))
-      .limit(limit - rows.length);
+      .limit(recoveryBudget);
     const recovered = await db
       .update(caseNotifications)
       .set({ status: 'sending', leaseOwner: owner, claimedUntil: leaseUntil, updatedAt: now })
@@ -374,8 +379,9 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
   skipped: number;
   failed: number;
   pending: number;
+  inconclusive: number;
 }> {
-  const tally = { sent: 0, skipped: 0, failed: 0, pending: 0 };
+  const tally = { sent: 0, skipped: 0, failed: 0, pending: 0, inconclusive: 0 };
   for (const row of rows) {
     // § ต่ออายุ lease ก่อนส่งทุกแถว — ช่องทางช้าใกล้เพดาน 5 วิ ท้ายชุดอาจหมด lease (ข้อ 2)
     if (row.leaseOwner && !await renewNotificationLease(db, row.id, row.leaseOwner)) {
@@ -411,6 +417,12 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
     if (written === 'lost-ownership') tally.skipped++;
     else if (written === 'unknown') tally.pending++;
     else tally[written]++;
+
+    // § ช่องทางที่ขอส่งแต่ไม่มีผลกลับมา (fail-open ให้ retry อีกรอบ) ยังไม่ใช่ "ส่งแล้ว"
+    //   tally.inconclusive = จำนวนแถวที่ไม่มีช่องทางใดยืนยันผล แต่ถูกจัดเป็น pending ตามนโยบาย fail-open
+    if (written === 'pending' && unsettledChannels(readSettlements(row.sentChannels)).length === NOTIFY_CHANNELS.length) {
+      tally.inconclusive++;
+    }
   }
   return tally;
 }

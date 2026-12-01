@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb, type DbOrTx } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
 import { lineUsers, chatConversations, chatMessages, lineWebhookEvents, chatCsatResponses } from '@/lib/db/schema';
@@ -7,6 +7,7 @@ import type { LineWebhookEvent, LineMessageEvent, LineFollowEvent, LinePostbackE
 import type { ConversationMode } from '../chat-modes';
 import { matchFaq } from './faq-matcher';
 import { ingestLineMedia, type MediaIngestResult } from '../media-ingest';
+import { LineApiError } from '../client';
 import { csatThankYou, parseCsatPostback, recordCsatResponse, resolveCsatRoundTimestamp } from '../chat/csat';
 import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
@@ -33,6 +34,7 @@ import {
   LostLeaseError,
 } from '../webhook-events';
 import type { WebhookEventRow } from '../webhook-events';
+import { runNow, type AfterCommit } from '../webhook-events';
 import {
   changeMode,
   httpLineTransport,
@@ -158,6 +160,7 @@ export async function runEventEffects(
   event: LineWebhookEvent,
   transport: LineTransport = httpLineTransport,
   prepared?: PreparedExternalEffects,
+  afterCommit: AfterCommit = runNow,
 ) {
   const userId = event.source.userId;
   if (!userId) return [];
@@ -176,7 +179,7 @@ export async function runEventEffects(
 
   switch (event.type) {
     case 'message': {
-      return handleMessageEvent(db, event, lineUser.id, conversation.id, conversation.mode, prepared?.media);
+      return handleMessageEvent(db, event, lineUser.id, conversation.id, conversation.mode, prepared?.media, afterCommit);
     }
     case 'follow':
       return handleFollowEvent(db, event, lineUser.id, conversation.id, transport, prepared);
@@ -195,6 +198,8 @@ export interface ProcessWebhookResult {
   retried: number;
   failed: number;
   deferred: number;
+  /** § เสีย lease ก่อนได้ทำงาน — แยกจาก deferred เพราะงานยังไม่ถูกใครทำ */
+  lostOwnership: number;
 }
 
 /**
@@ -206,7 +211,7 @@ export async function processWebhookEvents(
   limit = 20,
   transport: LineTransport = httpLineTransport,
 ): Promise<ProcessWebhookResult> {
-  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0 };
+  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, lostOwnership: 0 };
   let claimed = await claimNextWebhookEvent(limit);
   // § ดึงรอบถัดไปหลังทุก claim — webhook เดียวอาจมี event หลายตัวของผู้ใช้เดิม
   //   predecessor filter กัน event ที่สองไว้ ถ้าหยุดที่ snapshot แรกจะรอ cron 5 นาที
@@ -221,27 +226,34 @@ export async function processWebhookEvents(
       result.deferred++;
       continue;
     }
+    let outcome: ProcessOneOutcome;
     try {
-      await processOne(row, row.leaseOwner, transport);
-      result.done++;
+      outcome = await processOne(row, row.leaseOwner, transport);
     } catch (error) {
       if (!await renewLease(row.id, row.leaseOwner)) {
         // § เสีย lease ระหว่างทาง → คนอื่นรับช่วงไปแล้ว ห้ามมาเขียนสถานะ/ reply ทับ
-        result.deferred++;
+        result.lostOwnership++;
       } else if (error instanceof BarrierDeferred) {
-        // § event เก่ายังไม่ commit — คืน pending โดยไม่เพิ่ม attempts (cron รอบหน้าลองใหม่)
+        // § event เก่ายังไม่ commit — คืน pending พร้อมคืน attempts ที่ claim เพิ่ม
+        //   เดิมคืน pending เฉย ๆ ทำให้ attempts สะสมจากการ defer ไปตัดสิน terminal ตอน markFailed ภายหลัง
         result.deferred++;
-        await releaseLease(row.id, row.leaseOwner);
+        await releaseLease(row.id, row.leaseOwner, row.attempts);
       } else if (error instanceof LostLeaseError) {
         // § หมด lease ระหว่างรอ lock — คนอื่นรับช่วงไปแล้ว ห้ามแตะแถวนี้
-        result.deferred++;
+        result.lostOwnership++;
       } else {
         console.error('[line-webhook] event failed', { id: row.id, error });
         await markFailed(row.id, row.attempts, row.leaseOwner);
         if (row.attempts >= 5) result.failed++;
         else result.retried++;
       }
+      continue;
     }
+    // § นับจาก outcome ที่ processOne ยืนยัน — done = terminal write ที่ owner เขียนสำเร็จ
+    //   เดิมนับ done ทุกครั้งที่ processOne คืนค่า ทำให้ event ที่เสีย lease ก่อนเริ่มงานถูกนับเป็น done
+    if (outcome.kind === 'done') result.done++;
+    else if (outcome.kind === 'lost-ownership') result.lostOwnership++;
+    else result.deferred++;
     }
     // § ตรวจเพดานก่อน claim รอบถัดไป — เดิม claim ท้ายลูปแม้ครบเพดาน ทำให้ event ที่ 6
     //   ถูก claim เป็น processing แล้วไม่มีการประมวลผล (ข้อ 3) รอ lease 60 วินาทีก่อนกลับเข้าคิว
@@ -251,67 +263,118 @@ export async function processWebhookEvents(
   return result;
 }
 
-async function releaseLease(id: string, owner: string): Promise<boolean> {
+/**
+ * § คืน event เป็น pending พร้อมคืน attempts ที่ claim เพิ่ม — barrier defer ไม่ใช่ความล้มเหลว
+ *   จึงไม่ควรนับเข้าสู่ backoff หรือเพดาน terminal (ผู้เรียกส่ง row.attempts มาให้เช็ค owner เอง)
+ */
+export async function releaseLease(id: string, owner: string, claimedAttempts?: number): Promise<boolean> {
   const db = await getDb();
   const rows = await db.update(lineWebhookEvents)
-    .set({ status: 'pending', leaseUntil: null, leaseOwner: null, updatedAt: new Date() })
+    .set({
+      status: 'pending',
+      leaseUntil: null,
+      leaseOwner: null,
+      // § ลด attempts เฉพาะกรณีที่ claim เพิ่มมาแล้วไม่ได้เริ่มประมวลผล — กันไม่ให้ลบของคนอื่น
+      ...(claimedAttempts !== undefined ? { attempts: sql`greatest(${lineWebhookEvents.attempts} - 1, 0)` } : {}),
+      updatedAt: new Date(),
+    })
     .where(and(eq(lineWebhookEvents.id, id), eq(lineWebhookEvents.leaseOwner, owner)))
     .returning({ id: lineWebhookEvents.id });
   return rows.length > 0;
 }
 
-async function processOne(row: WebhookEventRow, owner: string, transport: LineTransport): Promise<void> {
+type ProcessOneOutcome = { kind: 'done' | 'deferred' | 'lost-ownership' };
+
+async function processOne(
+  row: WebhookEventRow,
+  owner: string,
+  transport: LineTransport,
+): Promise<ProcessOneOutcome> {
   const db = await getDb();
 
   // § ต่ออายุ lease ก่อนแตะแถว — ownership เป็น capability ที่ต้องมีทุกขั้นตอน ไม่ใช่แค่ตอน claim
-  if (!await renewLease(row.id, owner)) return;
+  if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   // § recovery หลัง effects commit — ส่ง pendingReplies ซ้ำโดยไม่ทำ effects อีก
   if (row.replyState === 'none' && row.effectsCommittedAt) {
-    if (!await markDone(row.id, owner, 'none')) return;
-    return;
+    if (!await markDone(row.id, owner, 'none')) return { kind: 'lost-ownership' };
+    return { kind: 'done' };
   }
   if (row.replyState === 'expired') {
     // § token หมดอายุ/ใช้ไปแล้ว — terminal ทันที ไม่ยิง transport และไม่ให้ cron รี retry
-    await expireReply(row.id, owner);
-    return;
+    if (!await expireReply(row.id, owner)) return { kind: 'lost-ownership' };
+    return { kind: 'done' };
   }
   if (row.pendingReplies && row.pendingReplies.length > 0) {
     if (!row.replyToken) {
-      await expireReply(row.id, owner);
-      return;
+      if (!await expireReply(row.id, owner)) return { kind: 'lost-ownership' };
+      return { kind: 'done' };
     }
-    if (!await renewLease(row.id, owner)) return;
-    await transport.reply(row.replyToken, row.pendingReplies.slice(0, 5));
-    await markDone(row.id, owner, 'pending');
-    return;
+    if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
+    return { kind: await dispatchReply(row, transport, owner) };
   }
 
   // § ต่ออายุอีกครั้งหลัง network I/O ของ reply ก่อนเข้า effects transaction
-  if (!await renewLease(row.id, owner)) return;
+  if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   // § restore เป็น read-only — ทำนอก tx เพื่อเอา raw id ไป prepare I/O โดยไม่ครอง connection/lock
   const restored = await restoreEvent(db, row);
   const prepared = await prepareExternalEffects(restored, transport);
-  if (!await renewLease(row.id, owner)) return;
+  if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   let replies: LineOutgoingMessage[] = [];
-  await db.transaction(async (tx) => {
-    const outcome = await commitEffects(tx, row, async () => {
-      const out = await runEventEffects(tx, restored, transport, prepared);
-      return { replies: out };
+  // § เก็บ side effect (SSE) ไว้จน transaction commit — rollback แล้วต้องไม่มี event หลุดออกไป
+  const postCommit: (() => void)[] = [];
+  const afterCommit: AfterCommit = (fn) => postCommit.push(fn);
+  try {
+    await db.transaction(async (tx) => {
+      const outcome = await commitEffects(tx, row, async () => {
+        const out = await runEventEffects(tx, restored, transport, prepared, afterCommit);
+        return { replies: out };
+      });
+      replies = outcome?.replies ?? [];
     });
-    replies = outcome?.replies ?? [];
-  });
-  if (!await renewLease(row.id, owner)) return;
+  } catch (error) {
+    // § commitEffects ยืนยันแล้วว่าไม่มี terminal write — เสีย lease หรือ barrier ถือเป็น deferred
+    if (error instanceof LostLeaseError) return { kind: 'lost-ownership' };
+    throw error; // § BarrierDeferred ต้องปล่อย lease ที่ caller
+  }
+  // § commit แล้วเท่านั้น — หน้าจอเจ้าหน้าที่เห็นเฉพาะสิ่งที่อยู่ใน DB
+  for (const fn of postCommit) fn();
+  if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   if (replies.length > 0 && row.replyToken) {
-    await transport.reply(row.replyToken, replies.slice(0, 5));
-    await markDone(row.id, owner, 'pending');
-    return;
+    return { kind: await dispatchReply(row, transport, owner) };
   }
   // § ไม่มี replies หรือไม่มี token (unfollow) → ปิดงานโดยไม่ยิง transport
-  await markDone(row.id, owner, replies.length > 0 ? 'expired' : 'none');
+  if (!await markDone(row.id, owner, replies.length > 0 ? 'expired' : 'none')) return { kind: 'lost-ownership' };
+  return { kind: 'done' };
+}
+
+/**
+ * § ส่ง reply แล้วปิด event — แยก HTTP error ที่ token ใช้ไม่ได้ออกจาก error ชั่วคราว
+ *   เดิม error ทุกชนิดถูกส่ง markFailed เหมือนกัน ทำให้ 400/401 (token หมดอายุ) ถูก retry
+ *   ซ้ำจนหมด attempts แล้วค่อย expire — เกินจำนวนที่ LINE อนุญาตและไม่จบงาน
+ *   คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
+ */
+async function dispatchReply(row: WebhookEventRow, transport: LineTransport, owner: string): Promise<ProcessOneOutcome['kind']> {
+  try {
+    await transport.reply(row.replyToken!, (row.pendingReplies ?? []).slice(0, 5));
+  } catch (error) {
+    if (isPermanentReplyError(error)) {
+      return await expireReply(row.id, owner) ? 'done' : 'lost-ownership';
+    }
+    throw error;
+  }
+  if (!await renewLease(row.id, owner)) return 'lost-ownership';
+  return await markDone(row.id, owner, 'pending') ? 'done' : 'lost-ownership';
+}
+
+/** § LINE ปฏิเสธถาวร — token ไม่มีอยู่แล้ว/หมดอายุ (400/401/403) ไม่มีอะไรให้ลองใหม่ */
+function isPermanentReplyError(error: unknown): boolean {
+  const status = error instanceof LineApiError ? error.status : undefined;
+  if (status === undefined) return false;
+  return status === 400 || status === 401 || status === 403;
 }
 
 const PROFILE_RETRY_MS = 24 * 60 * 60 * 1000; // ลองดึงโปรไฟล์ที่พลาดซ้ำได้วันละครั้ง
@@ -397,6 +460,7 @@ async function handleMessageEvent(
   conversationId: string,
   mode: ConversationMode,
   preparedMedia?: MediaIngestResult,
+  afterCommit: AfterCommit = runNow,
 ): Promise<LineOutgoingMessage[]> {
   const msg = event.message;
   const messageType: InboundMessageType = msg.type === 'image' ? 'image'
@@ -436,7 +500,7 @@ async function handleMessageEvent(
       : null,
     lineMessageId: msg.id,
     countUnread: staffHandling || !botEnabled,
-  });
+  }, afterCommit);
   if (!isNew) return [];
 
   if (isMedia) {
@@ -450,16 +514,16 @@ async function handleMessageEvent(
         contentType: ingested.contentType,
         sizeBytes: ingested.sizeBytes,
         ...(msg.type === 'file' ? { fileName: msg.fileName } : {}),
-      });
+      }, afterCommit);
     } else {
-      await attachInboundMedia(db, messageId, conversationId, messageType, null, { skipped: ingested.reason });
+      await attachInboundMedia(db, messageId, conversationId, messageType, null, { skipped: ingested.reason }, afterCommit);
     }
   }
 
   if (staffHandling) return [];
 
   if (!botEnabled) {
-    return routeToStaffWhileBotDisabled(db, conversationId);
+    return routeToStaffWhileBotDisabled(db, conversationId, afterCommit);
   }
 
   const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId);
@@ -474,8 +538,8 @@ export const BOT_DISABLED_TEXT =
 // § บอทปิด → ย้ายห้องเข้าคิวเจ้าหน้าที่ (waiting_handoff) ผ่าน changeMode ของ c4
 // ห้าม UPDATE mode ตรง — สอง event ที่อ่าน bot_active พร้อมกันจะส่ง notice สองครั้งและทับห้องที่ admin claim แทรก
 // ตอบ notice เฉพาะผู้ที่ changeMode สำเร็จ (changed: true) คนที่แพ้ race ไม่ตอบซ้ำ
-async function routeToStaffWhileBotDisabled(db: DbOrTx, conversationId: string): Promise<LineOutgoingMessage[]> {
-  const changed = await changeMode(db, conversationId, 'waiting_handoff');
+async function routeToStaffWhileBotDisabled(db: DbOrTx, conversationId: string, afterCommit: AfterCommit = runNow): Promise<LineOutgoingMessage[]> {
+  const changed = await changeMode(db, conversationId, 'waiting_handoff', {}, afterCommit);
   if (!changed.ok || !changed.changed) return [];
 
   const replies: LineOutgoingMessage[] = [{ type: 'text', text: BOT_DISABLED_TEXT }];

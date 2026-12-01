@@ -55,6 +55,7 @@ const {
   dryRunBroadcast,
   recoverStaleSending,
   MULTICAST_BATCH_SIZE,
+  MAX_TOTAL_ATTEMPTS,
 } = await import('./broadcast-service');
 
 interface Row { id: string; content: unknown; target: unknown }
@@ -249,6 +250,36 @@ describe('sendBroadcast · all path retry', () => {
     expect(outcome.kind).toBe('failed');
   });
 
+  it('resume ที่ attempts สะสมเกือบครบเพดาน → 503 ถูกจำกัดด้วย MAX_TOTAL_ATTEMPTS ไม่เกิน', async () => {
+    // § เดิมเพดานรวมตรวจเฉพาะ 429 — resume priorAttempts=5 ยังยิง 503 ได้อีก 3 ครั้ง รวม 8 > 6
+    const { db, batches } = dbStub({ id: 'bcap', content: [], target: { kind: 'all' } });
+    batches.push({ id: 'cap-b0', broadcastId: 'bcap', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k', status: 'pending', attempts: MAX_TOTAL_ATTEMPTS - 1, resolvedCount: null, nextAttemptAt: null });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+    broadcastMock.mockRejectedValue(transient500());
+
+    const outcome = await sendBroadcast('bcap');
+
+    expect(outcome.kind).toBe('failed');
+    // § priorAttempts=5 → ครั้งแรก (5+1=6) ยังไม่เกินเพดาน แต่ retry ถัดไปถูกบล็อก → ยิง 1 ครั้ง ไม่ใช่ 3
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+    // § เดิมยิงได้ถึง 3 ครั้งรวมเป็น 8 ซึ่งเกิน MAX_TOTAL_ATTEMPTS=6
+  });
+
+  it('429 Retry-After สั้น → ไม่ถูกนับเป็นเพดานรวม (ยังทำ retry ได้ในรอบเดียว)', async () => {
+    // § เดิม: 429 สั้นจะ retry ใน for loop; เปลี่ยนเป็น defer เฉพาะเมื่อ delay > threshold
+    //   429 สั้น (2s) retry ได้ 3 ครั้งแล้วล้ม — ต้องไม่แตะเพดานรวม
+    const { db } = dbStub({ id: 'b429x', content: [], target: 'all' });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+    broadcastMock.mockRejectedValue(rateLimited(2000));
+
+    const outcome = await sendBroadcast('b429x');
+
+    expect(outcome.kind).toBe('failed');
+    expect(broadcastMock).toHaveBeenCalledTimes(3);
+  });
+
   it('claim ไม่ได้ (ส่งแล้ว) → skipped-not-claimable', async () => {
     const { db } = dbStub(null);
     vi.mocked(getDb).mockResolvedValue(db as never);
@@ -439,23 +470,23 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(failedInserts[0]).toMatchObject({ recipientHash: hash('U1'), attempts: 1 });
   });
 
-  it('409 replay หลังรายชื่อลดลง (resolvedCount คงค่าคำขอแรก) → ใช้ sentCount เดิม ไม่สร้าง failed ผี', async () => {
-    // resolvedCount=2 ตรึงจากคำขอแรกที่ LINE รับ; รอบนี้ 409 replay และรายชื่อหดเหลือ [U2]
-    const { db, batches, failedInserts, updates } = dbStub(
+  it('resolvedCount ต่างจากรายชื่อที่ resolve ได้ · replay → ปิดชุดเป็น failed ไม่ส่งชุดที่ต่างจาก retry key', async () => {
+    // § resolvedCount=2 ตรึงจากคำขอแรกที่ LINE รับ; รอบนี้ resolve ได้คนเดียว (ผู้รับถูกลบ)
+    //   LINE retry key ผูกกับ payload เดิม — replay ชุดที่ต่างจะไม่ถูก dedup และอาจส่งถึงผู้รับที่เพิกถอนแล้ว
+    //   รุ่นก่อนรายงาน sent=2 ตาม resolvedCount ทั้งที่ส่งชุดใหม่ — ตอนนี้ปิดชุดเป็น failed แทน
+    const { db, batches, updates } = dbStub(
       { id: 'brp', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
       { 'pk-2': 'U2' },
-      ['pk-2'],
     );
-    batches.push({ id: 'brp', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('pk-1'), hash('pk-2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null });
+    // § seed แถว batch ที่มี resolvedCount แล้ว — prepareBatches เห็น existing จึงไม่สร้างใหม่
+    batches.push({ id: 'brp-b0', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null });
     vi.mocked(getDb).mockResolvedValue(db as never);
-    multicastMock.mockResolvedValueOnce({ replayed: true });
 
     const outcome = await sendBroadcast('brp');
 
-    // LINE รับคำขอแรกด้วย 2 ผู้รับ → success=2, failed=0, ไม่มี failed ผีจาก hash ที่ resolve ไม่เจอ
-    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
-    expect(failedInserts).toHaveLength(0);
-    expect(updates.at(-1)).toMatchObject({ status: 'sent', successCount: 2, failedCount: 0 });
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
+    expect(updates.at(-1)).toMatchObject({ status: 'failed' });
   });
 });
 
