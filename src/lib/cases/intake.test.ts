@@ -275,7 +275,8 @@ describe('createCase · ด่าน identity + PDPA metadata', () => {
     const result = await createCase(webInput({ ipAddress: '203.0.113.9', userAgent: 'ua-test' }));
 
     expect(result.ok).toBe(true);
-    const meta = JSON.parse(String(mockState.insertedCases[0]?.metadata)) as Record<string, unknown>;
+    // § drizzle jsonb รับ object ตรง ๆ — ไม่ใช่ JSON string (ค่าที่เก็บต้อง probe ได้แบบ object)
+    const meta = mockState.insertedCases[0]?.metadata as Record<string, unknown>;
     expect(meta).not.toHaveProperty('ipAddress');
     expect(meta).not.toHaveProperty('userAgent');
     expect(meta).toHaveProperty('source', 'web');
@@ -298,7 +299,7 @@ describe('createCase · attachments ต้องชี้ storage ของเ�
     );
 
     expect(result.ok).toBe(true);
-    const stored = JSON.parse(String(mockState.insertedCases[0]?.attachments)) as Array<Record<string, unknown>>;
+    const stored = mockState.insertedCases[0]?.attachments as Array<Record<string, unknown>>;
     expect(stored).toEqual([{ key: 'cases/a.jpg', type: 'image/jpeg', size: 1234 }]);
     expect(JSON.stringify(stored)).not.toContain('http');
   });

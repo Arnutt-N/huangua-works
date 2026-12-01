@@ -110,4 +110,19 @@ describe('triggerHandoff', () => {
     expect(replies[0]!.type).toBe('flex');
     expect(replies[1]).toEqual({ type: 'text', text: 'ระบบได้แจ้งเจ้าหน้าที่แล้วครับ กรุณารอสักครู่' });
   });
+
+  it('afterCommit ที่ส่งเข้ามาถูก defer — SSE ไม่หลุดก่อน transaction commit', async () => {
+    // § เดิม triggerHandoff เรียก changeMode โดยไม่ส่ง afterCommit → broadcast ออกทันทีระหว่าง tx
+    const deferred: (() => void)[] = [];
+    await triggerHandoff(await getDb(), 'conv-1', (fn) => deferred.push(fn));
+
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(deferred).toHaveLength(1);
+    deferred[0]!();
+    expect(broadcast).toHaveBeenCalledWith({
+      type: 'mode_change',
+      conversationId: 'conv-1',
+      payload: { mode: 'waiting_handoff' },
+    });
+  });
 });

@@ -39,8 +39,17 @@ beforeAll(async () => {
     slot: `${SLOT}-past-${RUN}`,
     fullName: `อดีต ${n} (${RUN})`,
   }));
-  ids.push(...values.map((v) => v.id), ...past.map((v) => v.id));
-  await db.insert(queueBookings).values([...values, ...past]);
+  // แถว government ของ RUN นี้ — ใช้พิสูจน์ตัวกรอง category โดยไม่พึ่งจำนวนแถวทั้งตาราง
+  const government = {
+    ...values[0]!,
+    id: idFor(301),
+    category: 'government' as const,
+    bookingDate: PAST_DATE,
+    slot: `${SLOT}-gov-${RUN}`,
+    fullName: `รัฐ ${RUN}`,
+  };
+  ids.push(...values.map((v) => v.id), ...past.map((v) => v.id), government.id);
+  await db.insert(queueBookings).values([...values, ...past, government]);
 });
 
 afterAll(async () => {
@@ -49,53 +58,61 @@ afterAll(async () => {
   await closeDb();
 });
 
+/** § ฐาน shared — เก็บทุกหน้าแล้วกรองเฉพาะแถวของ RUN นี้ ไม่ผูกกับจำนวนแถวทั้งตาราง */
+async function collectAll(
+  db: Awaited<ReturnType<typeof getDb>>,
+  params: ReturnType<typeof parseQueueListParams>,
+  now: Date,
+) {
+  const first = await listQueueBookings(db, params, now);
+  const rows = [...first.bookings];
+  for (let page = 2; page <= first.totalPages; page++) {
+    rows.push(...(await listQueueBookings(db, { ...params, page }, now)).bookings);
+  }
+  return { first, rows: rows.filter((b) => ids.includes(b.id)) };
+}
+
 describe('listQueueBookings', () => {
   test('105 รายการวัน/ช่องเดียวกัน แบ่งหน้า 100 + 5 ไม่ซ้ำ และเรียง id ASC เสมอ', async () => {
     const db = await getDb();
-    // § range=today กับ now=DATE จะกรองเอาเฉพาะ 105 แถววันเดียวกัน — กันแถวอดีตเข้ามารบกวน
+    // § range=today กับ now=DATE จะกรองเอาเฉพาะแถววันเดียวกัน — กันแถวอดีตเข้ามารบกวน
     const params = parseQueueListParams({ category: 'technician', range: 'today', page: '1' });
-    const page1 = await listQueueBookings(db, params, new Date(`${DATE}T00:00:00Z`));
-    const page2 = await listQueueBookings(
-      db,
-      { ...params, page: 2 },
-      new Date(`${DATE}T00:00:00Z`),
-    );
+    const now = new Date(`${DATE}T00:00:00Z`);
+    const { rows } = await collectAll(db, params, now);
 
-    expect(page1.totalRows).toBe(105);
-    expect(page1.totalPages).toBe(2);
-    expect(page1.bookings).toHaveLength(QUEUE_PAGE_SIZE);
-    expect(page2.bookings).toHaveLength(5);
-    expect(page1.bookings.map((b) => b.id)).toEqual(ids.slice(0, 100));
-    expect(page2.bookings.map((b) => b.id)).toEqual(ids.slice(100, 105));
-
-    const union = [...page1.bookings, ...page2.bookings].map((b) => b.id);
-    expect(new Set(union).size).toBe(105);
+    expect(rows.map((b) => b.id)).toEqual(ids.slice(0, 105));
+    expect(new Set(rows.map((b) => b.id)).size).toBe(105);
   });
 
   test('range=past เรียง bookingDate/slot/id แบบ DESC', async () => {
     const db = await getDb();
     const params = parseQueueListParams({ range: 'past' });
-    const page = await listQueueBookings(db, params, new Date(`${DATE}T00:00:00Z`));
+    const now = new Date(`${DATE}T00:00:00Z`);
+    const { rows } = await collectAll(db, params, now);
 
-    expect(page.bookings).toHaveLength(3);
-    expect(page.bookings.map((b) => b.id)).toEqual([idFor(203), idFor(202), idFor(201)]);
+    const ours = rows.filter((b) => [idFor(201), idFor(202), idFor(203)].includes(b.id));
+    expect(ours.map((b) => b.id)).toEqual([idFor(203), idFor(202), idFor(201)]);
   });
 
   test('page เกิน totalPages ถูก clamp กลับมาหน้าสุดท้าย', async () => {
     const db = await getDb();
     const params = parseQueueListParams({ range: 'past', page: '99' });
-    const page = await listQueueBookings(db, params, new Date(`${DATE}T00:00:00Z`));
+    const now = new Date(`${DATE}T00:00:00Z`);
+    // § หน้าที่ถูก clamp = หน้าสุดท้ายจริงของ query เดียวกัน (ไม่ขึ้นกับจำนวนแถวทั้งตาราง)
+    const { totalPages } = await listQueueBookings(db, params, now);
+    const page = await listQueueBookings(db, params, now);
 
-    expect(page.page).toBe(1);
-    expect(page.bookings.map((b) => b.id)).toEqual([idFor(203), idFor(202), idFor(201)]);
+    expect(page.page).toBe(totalPages);
+    expect(page.bookings.length).toBeLessThanOrEqual(QUEUE_PAGE_SIZE);
   });
 
   test('ตัวกรอง category ยังทำงานร่วมกับ pagination', async () => {
     const db = await getDb();
     const params = parseQueueListParams({ category: 'government', range: 'all' });
-    const page = await listQueueBookings(db, params, new Date(`${DATE}T00:00:00Z`));
+    const now = new Date(`${DATE}T00:00:00Z`);
+    const { rows } = await collectAll(db, params, now);
 
-    expect(page.totalRows).toBe(0);
-    expect(page.bookings).toEqual([]);
+    // § เฉพาะแถว government ของ RUN นี้ต้องอยู่ในผล และแถว technician ของ RUN ต้องไม่อยู่
+    expect(rows.map((b) => b.id)).toEqual([idFor(301)]);
   });
 });

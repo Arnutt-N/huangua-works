@@ -33,8 +33,8 @@ export interface CatalogConstraint {
 
 export interface LedgerRow {
   hash: string;
-  /** created_at ของ runner ที่บันทึกแถวนี้ ไม่มีได้ใน ledger รุ่นเก่า */
-  createdAt?: number;
+  /** created_at ของ runner ที่บันทึกแถวนี้ — undefined = ledger รุ่นเก่าไม่มีคอลัมน์, null = มีคอลัมน์แต่ค่าเป็น NULL */
+  createdAt?: number | null;
 }
 
 export interface Catalog {
@@ -127,6 +127,11 @@ function checkExpectation(e: Expectation, catalog: Catalog): string | null {
   const con = catalog.constraints.find((c) => c.schema === TARGET_SCHEMA && c.table === e.table && c.name === e.name);
   if (!con) return `${label} (check) ไม่ผูกกับตาราง ${e.table} ใน schema ${TARGET_SCHEMA}`;
   if (!con.validated) return `${label} (check) ยังไม่ validated`;
+  // § CHECK รูป tautology (`OR true`) หรือรูปปฏิเสธ (`<>`, `!=`, `NOT`) มี literal ครบและผ่านชื่อ
+  //   แต่ไม่ได้จำกัดค่าให้อยู่ในรายการ — ตรวจรูปนิยามก่อนเทียบ literal
+  if (/<>|!=|\bnot\b|\bor\s+true\b/i.test(con.definition)) {
+    return `${label} (check) ต้องจำกัด ${e.column} ด้วยรายการที่อนุญาต — นิยามเป็น ${con.definition} (tautology/negation)`;
+  }
   const expected = [...e.literals].sort();
   const actual = literalsOf(con.definition);
   if (!con.definition.includes(e.column) || actual.join('|') !== expected.join('|')) {
@@ -175,9 +180,14 @@ export function evaluateSchema({ catalog, requiredMigrations, journal, mode }: G
         }
         // § runner เทียบ created_at ล่าสุดของ ledger กับ when ของทุก entry — ต่ำกว่า high-water คือมี migration ค้าง
         //   ที่ runner จะ apply ซ้ำ (หรือข้ามถ้าเป็น entry ที่ when ต่ำกว่ายอดเดิม); ledger รุ่นเก่าไม่มี created_at จึงข้ามการเทียบ
+        // § NULL created_at อันตรายกว่า legacy: ORDER BY created_at DESC = NULLS FIRST ทำให้ runner เห็น created_at = 0
+        //   แล้ว apply migration ทั้งหมดซ้ำ — ต้องไม่ถูกตัดทิ้งเงียบ ๆ
+        if (catalog.ledger.some((r) => r.createdAt === null)) {
+          problems.push('ledger มี created_at เป็น NULL — runner จะเห็นเป็น 0 แล้ว apply migration ทั้งหมดซ้ำ');
+        }
         const createdAts = catalog.ledger
           .map((r) => r.createdAt)
-          .filter((v): v is number => v !== undefined);
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
         if (createdAts.length > 0) {
           const ledgerHigh = Math.max(...createdAts);
           const journalHigh = Math.max(...journal.map((j) => j.when));

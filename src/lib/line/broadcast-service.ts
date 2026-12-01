@@ -82,33 +82,41 @@ interface SendResult {
 // § เพดานรวมข้ามรอบ defer — กัน 429 ยาวซ้ำๆ วน scheduled ไม่จบ (attempts สะสมใน batch ข้ามรอบ)
 export const MAX_TOTAL_ATTEMPTS = MAX_ATTEMPTS * 2;
 
+// § retry key ของ LINE มีอายุ 24 ชม. — หลังหมดอายุ key เดิมไม่กันข้อความซ้ำอีก
+//   ชุดที่ค้าง retry ข้ามวันต้องล้มแทนการยิงด้วย key ที่หมดอายุ
+const RETRY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
+
 async function sendWithRetry(
   retryKey: string,
   send: (retryKey: string) => Promise<{ replayed: boolean } | void>,
   priorAttempts = 0,
 ): Promise<SendResult> {
   let lastError: unknown = null;
-  let attempts = 0;
-  for (attempts = 1; attempts <= MAX_ATTEMPTS; attempts++) {
+  // § นับเฉพาะครั้งที่ยิงจริง — เดิม attempts ขยับก่อน break ทำให้ attempts เกินจำนวนที่ LINE ถูกเรียก
+  let made = 0;
+  while (made < MAX_ATTEMPTS) {
     // § เพดานรวมเป็นของทุก error ไม่ใช่แค่ 429 — เดิมตรวจเฉพาะ branch 429 ทำให้ชุดที่ resume
     //   มาด้วย priorAttempts=5 ยังยิงต่อได้อีก MAX_ATTEMPTS ครั้งจนเกินเพดาน
-    if (priorAttempts + attempts > MAX_TOTAL_ATTEMPTS) break;
+    if (priorAttempts + made >= MAX_TOTAL_ATTEMPTS) break;
+    made++;
     try {
       const ack = await send(retryKey);
-      return { attempts, replayed: ack?.replayed === true };
+      return { attempts: made, replayed: ack?.replayed === true };
     } catch (err) {
       lastError = err;
-      if (!isTransientError(err) || attempts === MAX_ATTEMPTS) break;
-      const delay = retryDelayMs(err, attempts);
+      if (!isTransientError(err) || made === MAX_ATTEMPTS) break;
+      const delay = retryDelayMs(err, made);
       // § 429 Retry-After ยาว → คืน lease ให้ cron รอบอื่น แทนการนอนครอง worker เดียว
-      //   แต่ถ้าสะสมครบเพดานรวมแล้วให้ล้มจริง ไม่ defer ต่อ
+      //   แต่ถ้าสะสมครบเพดานรวมแล้วให้ล้มจริง ไม่ defer ต่อ (เดิม defer จน resume แล้วยิง 0 ครั้ง)
       if (delay > DEFER_THRESHOLD_MS && err instanceof LineApiError && err.status === 429) {
-        throw new BroadcastDeferredError(delay, attempts);
+        if (priorAttempts + made >= MAX_TOTAL_ATTEMPTS) break;
+        throw new BroadcastDeferredError(delay, made);
       }
+      if (priorAttempts + made >= MAX_TOTAL_ATTEMPTS) break;
       await new Promise((r) => setTimeout(r, delay));
     }
   }
-  throw new BroadcastSendError(lastError, attempts);
+  throw new BroadcastSendError(lastError, made);
 }
 
 /** requeue แถว sending ค้างให้ scheduled ใหม่ — เรียกทุกรอบ cron ก่อนหางาน ส่วน sendBroadcast ไม่แตะ stale อีก */
@@ -272,6 +280,7 @@ const LEGACY_ESTIMATE_NOTE = 'ยอดผู้รับของบางช�
 const UNRESOLVED_AT_SEND_ERROR = 'ผู้รับถูกลบหรือถอดรหัสไม่ได้ตอนส่ง';
 const UNRESOLVED_AT_PREPARE_ERROR = 'ไม่พบผู้รับหรือถอดรหัสไม่ได้ก่อนเตรียมชุด';
 const MEMBERSHIP_CHANGED_ERROR = 'รายชื่อผู้รับเปลี่ยนจากคำขอแรก — ไม่ replay ด้วย key เดิม';
+const RETRY_KEY_EXPIRED_ERROR = 'retry key ของชุดผู้รับหมดอายุ (24 ชม.) — ไม่ส่งซ้ำเพื่อกันข้อความซ้ำ';
 
 /**
  * § เขียนผลของ batch ภายใต้ owner ปัจจุบันเท่านั้น — แตะ parent (lease_owner = owner) ใน tx เดียวกับ batch
@@ -338,7 +347,10 @@ async function deliverPreparedBatches(
 
     let result: { ok: true; send: SendResult; sentCount: number; unresolved: string[] } | { ok: false; error: BroadcastSendError } | { deferred: BroadcastDeferredError };
     try {
-      if (batch.recipientIds === null) {
+      if (batch.attempts > 0 && batch.createdAt instanceof Date && now.getTime() - batch.createdAt.getTime() > RETRY_KEY_TTL_MS) {
+        // § key ถูกส่งไปแล้วอย่างน้อยหนึ่งครั้งและเลยอายุ dedup — replay ต่อเสี่ยงข้อความซ้ำ ปิดชุดเป็น failed
+        result = { ok: false, error: new BroadcastSendError(new Error(RETRY_KEY_EXPIRED_ERROR), 0) };
+      } else if (batch.recipientIds === null) {
         const send = await sendWithRetry(batch.retryKey, (key) => broadcastMessage(messages, key), batch.attempts);
         result = { ok: true, send, sentCount: 0, unresolved: [] }; // path 'all' ไม่มีรายชื่อ — นับจาก dry-run ตอนท้าย
       } else {
@@ -361,26 +373,36 @@ async function deliverPreparedBatches(
           if (raw === undefined) unresolved.push(batch.recipientHashes[i]!);
           else rawIds.push(raw);
         });
-        // § บันทึกจำนวนในคำขอที่กำลังจะส่งก่อนยิง (เฉพาะครั้งแรก) — ถ้า LINE รับแต่ตอบกลับไม่ถึง
-        //   รอบ retry ที่ได้ 409 ต้องใช้จำนวนของคำขอแรก ไม่ใช่ขนาดรายชื่อรอบใหม่
-        if (batch.resolvedCount === null) {
-          const recorded = await writeAsOwner(db, id, owner, (tx) =>
-            tx.update(chatBroadcastBatches).set({ resolvedCount: rawIds.length, updatedAt: new Date() })
-              .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
-          if (!recorded.owned) return { kind: 'skipped-not-claimable' };
-        }
-        // § LINE retry key ผูกกับ payload เดิม — replay ที่รายชื่อต่างจากคำขอแรกจะไม่ถูก dedup
-        //   และผู้รับที่ถูกเพิกถอนแล้วอาจได้ข้อความซ้ำ ชุดผู้รับถูกตรึงไว้ตั้งแต่เตรียม จึงต้อง resolve
-        //   ได้ครบเท่าเดิม ไม่เช่นนั้นปิดชุดเป็น failed แทนส่งชุดที่ต่างจาก key
-        if (batch.resolvedCount !== null && rawIds.length !== batch.resolvedCount) {
-          result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
+        if (rawIds.length === 0) {
+          // § ไม่มีผู้รับที่ resolve ได้ — multicast(to: []) ได้ 400 และไม่มีใครได้ข้อความ
+          result = { ok: false, error: new BroadcastSendError(new Error(UNRESOLVED_AT_SEND_ERROR), 0) };
         } else {
-          const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
-          // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
-          const firstRequestCount = batch.resolvedCount ?? rawIds.length;
-          const sentCount = send.replayed ? firstRequestCount : rawIds.length;
-          const explainable = !send.replayed || rawIds.length === firstRequestCount;
-          result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
+          // § บันทึกจำนวนในคำขอที่กำลังจะส่งก่อนยิง (เฉพาะครั้งแรก) — ถ้า LINE รับแต่ตอบกลับไม่ถึง
+          //   รอบ retry ที่ได้ 409 ต้องใช้จำนวนของคำขอแรก ไม่ใช่ขนาดรายชื่อรอบใหม่
+          if (batch.resolvedCount === null) {
+            const recorded = await writeAsOwner(db, id, owner, (tx) =>
+              tx.update(chatBroadcastBatches).set({ resolvedCount: rawIds.length, updatedAt: new Date() })
+                .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+            if (!recorded.owned) return { kind: 'skipped-not-claimable' };
+          }
+          // § LINE retry key ผูกกับ payload เดิม — replay ที่รายชื่อต่างจากคำขอแรกจะไม่ถูก dedup
+          //   และผู้รับที่ถูกเพิกถอนแล้วอาจได้ข้อความซ้ำ ชุดผู้รับถูกตรึงไว้ตั้งแต่เตรียม จึงต้อง resolve
+          //   ได้เป็นชุดเดิมเป๊ะ ไม่เช่นนั้นปิดชุดเป็น failed แทนส่งชุดที่ต่างจาก key
+          //   § เทียบ hash ของ raw id ไม่ใช่จำนวน — สลับผู้รับจำนวนเท่ากันต้องถูกจับด้วย
+          const resolvedHashes = rawIds.map(recipientHash).sort();
+          const pinnedHashes = [...batch.recipientHashes].sort();
+          const membershipChanged = resolvedHashes.length !== pinnedHashes.length
+            || resolvedHashes.some((h, i) => h !== pinnedHashes[i]);
+          if (batch.resolvedCount !== null && membershipChanged) {
+            result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
+          } else {
+            const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
+            // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
+            const firstRequestCount = batch.resolvedCount ?? rawIds.length;
+            const sentCount = send.replayed ? firstRequestCount : rawIds.length;
+            const explainable = !send.replayed || rawIds.length === firstRequestCount;
+            result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
+          }
         }
       }
     } catch (err) {

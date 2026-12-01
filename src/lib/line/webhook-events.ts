@@ -290,12 +290,6 @@ export async function renewLease(id: string, owner: string): Promise<boolean> {
 }
 
 const MAX_ATTEMPTS = 5;
-const MAX_BACKOFF_MS = 60_000;
-
-/** § backoff = min(2^attempts,60)s — error/retry คงสถานะ pending ภายใต้ lock เดิมกับ effects */
-export function backoffMsFor(attempts: number): number {
-  return Math.min(2 ** attempts * 1000, MAX_BACKOFF_MS);
-}
 
 /** § error หลัง commit ต้องยังเห็น pendingReplies — เปลี่ยนสถานะอย่างเดียว ห้ามแตะ effects */
 /** § owner บังคับ — worker ที่ lease หมดแล้วห้ามเปลี่ยนสถานะของแถวที่คนอื่นรับช่วงไปแล้ว */

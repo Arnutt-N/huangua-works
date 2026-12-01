@@ -6,9 +6,10 @@
 
 /**
  * แปลง Date → พ.ศ. (Buddhist Era year)
+ * § ต้องเป็นปีตามเขตเวลากรุงเทพ — Vercel รันบน UTC ทำให้ 31 ธ.ค. 17:00 UTC เป็น 1 ม.ค. ปีถัดไปที่กรุงเทพ
  */
 export function toBuddhistYear(date: Date): number {
-  return date.getFullYear() + 543;
+  return bangkokDateParts(date).year + 543;
 }
 
 /**
@@ -23,6 +24,21 @@ const fiscalYearFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
   month: 'numeric',
 });
+
+// § component ของวันตามปฏิทินกรุงเทพ — ห้ามใช้ getFullYear/getMonth/getDate ของ Date
+//   เพราะอ่าน timezone ของเครื่อง (Vercel = UTC) แล้วได้วันผิดหลัง 17:00 UTC
+const bangkokYmdFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Bangkok',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function bangkokDateParts(date: Date): { year: number; month: number; day: number } {
+  const parts = bangkokYmdFormatter.formatToParts(date);
+  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return { year: read('year'), month: read('month'), day: read('day') };
+}
 
 /**
  * ปีงบประมาณไทย (Thai fiscal year) — 1 ต.ค. YYYY-1 → 30 ก.ย. YYYY
@@ -41,22 +57,18 @@ export function getFiscalYear(date: Date): number {
  * แปลง Date → พ.ศ. string (YYYY-MM-DD format with BE year)
  */
 export function toThaiDateString(date: Date): string {
-  const year = toBuddhistYear(date);
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
+  const { year, month, day } = bangkokDateParts(date);
 
-  return `${year}-${month}-${day}`;
+  return `${year + 543}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 /**
  * Format Date → readable Thai (DD/MM/BBBB)
  */
 export function formatThaiDate(date: Date): string {
-  const year = toBuddhistYear(date);
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
+  const { year, month, day } = bangkokDateParts(date);
 
-  return `${day}/${month}/${year}`;
+  return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year + 543}`;
 }
 
 /* ---------- Display formatters (พ.ศ.) ----------
@@ -65,17 +77,20 @@ export function formatThaiDate(date: Date): string {
  * (สร้าง formatter ครั้งเดียวระดับ module — Intl.DateTimeFormat สร้างแพง) */
 
 const dateTimeFormatter = new Intl.DateTimeFormat('th-TH-u-ca-buddhist', {
+  timeZone: 'Asia/Bangkok',
   dateStyle: 'long',
   timeStyle: 'short',
 });
 
 const dateLongFormatter = new Intl.DateTimeFormat('th-TH-u-ca-buddhist', {
+  timeZone: 'Asia/Bangkok',
   day: 'numeric',
   month: 'long',
   year: 'numeric',
 });
 
 const dateTimeShortFormatter = new Intl.DateTimeFormat('th-TH-u-ca-buddhist', {
+  timeZone: 'Asia/Bangkok',
   day: 'numeric',
   month: 'short',
   year: 'numeric',

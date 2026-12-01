@@ -38,7 +38,9 @@ export async function runCronPreflight(opts: {
   fetcher: CronProbeFetch;
   devMode: boolean;
 }): Promise<CronPreflightResult> {
-  const { baseUrl, cronSecret, fetcher, devMode } = opts;
+  const { cronSecret, fetcher, devMode } = opts;
+  // § AUTH_URL ที่ลงท้ายด้วย / (เดิม validateEnv ปล่อยผ่าน) ทำให้ probe เป็น //api/... — ตัดออกก่อนต่อ path
+  const baseUrl = opts.baseUrl.replace(/\/+$/, '');
 
   const probe = async (route: string, expected: number, init?: { headers?: Record<string, string> }): Promise<CronRouteResult> => {
     try {

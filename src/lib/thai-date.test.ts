@@ -69,7 +69,8 @@ describe('formatThaiDate', () => {
 
 describe('formatThaiDateTime', () => {
   test('renders Buddhist year + Thai month name + time', () => {
-    const result = formatThaiDateTime(new Date(2026, 0, 5, 14, 30));
+    // § 07:30Z = 14:30 น. กรุงเทพ — ไม่ผูกกับ timezone ของเครื่อง
+    const result = formatThaiDateTime(new Date('2026-01-05T07:30:00.000Z'));
     expect(result).toContain('2569');
     expect(result).toContain('มกราคม');
     expect(result).toContain('14:30');
@@ -84,7 +85,8 @@ describe('formatThaiDateLong', () => {
 
 describe('formatThaiDateTimeShort', () => {
   test('renders abbreviated Thai month, Buddhist year and time', () => {
-    expect(formatThaiDateTimeShort(new Date(2026, 0, 5, 14, 30))).toBe('5 ม.ค. 2569 14:30');
+    // § 07:30Z = 14:30 น. กรุงเทพ
+    expect(formatThaiDateTimeShort(new Date('2026-01-05T07:30:00.000Z'))).toBe('5 ม.ค. 2569 14:30');
   });
 });
 
@@ -122,5 +124,29 @@ describe('parseThaiDateStart / parseThaiDateEnd / formatIsoToThaiShort', () => {
     expect(parseThaiDateStart('2026-02-30')).toBeNull();
     expect(parseThaiDateEnd('invalid')).toBeNull();
     expect(formatIsoToThaiShort('2026-13-01')).toBe('');
+  });
+});
+
+describe('formatters · เขตเวลากรุงเทพ ไม่ขึ้นกับ timezone ของเครื่อง', () => {
+  // § 2026-11-30T19:30Z = 2026-12-01 02:30 น. กรุงเทพ — Vercel รัน UTC เคยได้ 30/11
+  const instant = new Date('2026-11-30T19:30:00.000Z');
+
+  test('formatThaiDate → ตามวันกรุงเทพ', () => {
+    expect(formatThaiDate(instant)).toBe('01/12/2569');
+  });
+
+  test('formatThaiDateLong → ตามวันกรุงเทพ', () => {
+    expect(formatThaiDateLong(instant)).toBe('1 ธันวาคม 2569');
+  });
+
+  test('formatThaiDateTimeShort → ตามวันและเวลากรุงเทพ', () => {
+    const text = formatThaiDateTimeShort(instant);
+    expect(text).toContain('1 ธ.ค. 2569');
+    expect(text).toContain('02:30');
+  });
+
+  test('toBuddhistYear / toThaiDateString ใช้ปีกรุงเทพ', () => {
+    expect(toBuddhistYear(instant)).toBe(2569);
+    expect(toThaiDateString(instant)).toBe('2569-12-01');
   });
 });

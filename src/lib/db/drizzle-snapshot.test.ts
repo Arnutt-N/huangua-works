@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as schema from './schema';
+import { journalOrderViolations } from './schema-gate';
 
 const META_DIR = join(process.cwd(), 'drizzle', 'meta');
 
 interface Journal {
-  entries: { idx: number; tag: string }[];
+  entries: { idx: number; tag: string; when: number }[];
 }
 
 function readJson<T>(file: string): T {
@@ -21,6 +22,12 @@ describe('drizzle snapshot', () => {
 
   it('journal ล่าสุดมี snapshot ของตัวเอง', () => {
     expect(existsSync(join(META_DIR, snapshotFile)), `${snapshotFile} ขาด`).toBe(true);
+  });
+
+  it('journal when เพิ่มขึ้นตามลำดับจริง — runner ไม่ข้ามหรือ apply migration ซ้ำ', () => {
+    // § 0022_queue_bookings เคยมี when ต่ำกว่า 0021 ทำให้ verify-schema ล้มทุก DB
+    //   (ประวัติศาสตร์ถูกแก้ when แล้ว) test นี้กันการถอยหลังกลับมา
+    expect(journalOrderViolations(journal.entries)).toEqual([]);
   });
 
   it('schema ปัจจุบันไม่ต่างจาก snapshot ล่าสุด (generate ซ้ำแล้วไม่มี SQL เพิ่ม)', async () => {

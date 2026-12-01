@@ -159,7 +159,7 @@
     {
       "idx": 22,
       "version": "7",
-      "when": 1791485406301,
+      "when": 1792000000000,
       "tag": "0022_queue_bookings",
       "breakpoints": true
     },
@@ -336,6 +336,13 @@
       "version": "7",
       "when": 1795930100000,
       "tag": "0047_chat_broadcast_batches_resolved_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1795940000000,
+      "tag": "0048_drop_redundant_unique_indexes",
       "breakpoints": true
     }
   ]

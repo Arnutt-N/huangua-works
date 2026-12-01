@@ -101,9 +101,10 @@ export async function readUrlForKey(key: string, opts: ReadUrlOptions = {}): Pro
   }
   const expiresIn = Math.min(Math.max(opts.expiresIn ?? READ_URL_DEFAULT_TTL, 1), READ_URL_MAX_TTL);
 
+  // § แนบ filename ทั้ง inline และ attachment — เดิม attachment ไม่มีชื่อไฟล์ ผู้ใช้ได้ไฟล์ชื่อตาม key
   const disposition = opts.disposition
-    ? opts.disposition === 'inline' && opts.filename
-      ? `inline; filename="${encodeURIComponent(opts.filename)}"`
+    ? opts.filename
+      ? `${opts.disposition}; filename="${encodeURIComponent(opts.filename)}"`
       : opts.disposition
     : undefined;
 

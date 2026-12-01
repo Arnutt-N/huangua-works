@@ -100,6 +100,13 @@ describe('readUrlForKey', () => {
     expect(new URL(url).searchParams.get('response-content-disposition')).toBe('attachment');
   });
 
+  it('disposition attachment พร้อม filename → ดาวน์โหลดได้ชื่อไฟล์จริง', async () => {
+    const url = await readUrlForKey(KEY, { disposition: 'attachment', filename: 'รายงาน.pdf' });
+    const disposition = new URL(url).searchParams.get('response-content-disposition');
+    expect(disposition).toContain('attachment');
+    expect(disposition).toContain(`filename="${encodeURIComponent('รายงาน.pdf')}"`);
+  });
+
   it('ไม่ส่ง response-content-* เมื่อไม่ขอ', async () => {
     const url = await readUrlForKey(KEY);
     const u = new URL(url);

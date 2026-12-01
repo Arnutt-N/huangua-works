@@ -19,5 +19,10 @@ export function formatSendBroadcastFeedback(res: SendBroadcastBody): string {
   }
   // § payload รุ่นเก่า/ทดสอบอาจไม่มีตัวเลข — ไม่แสดง "undefined ราย"
   if (typeof res.successCount !== 'number') return 'ส่งประกาศสำเร็จ';
+  // § target 'all' ที่ dry-run นับผู้รับไม่ได้ (เช่น 403 จาก OA ที่ยังไม่ verify) คืน 0/0/0
+  //   ห้ามรายงานว่า "สำเร็จ 0 ราย" — งานส่งเกิดขึ้นแล้วแต่ยืนยันจำนวนไม่ได้
+  if (res.successCount === 0 && (res.totalRecipients ?? 0) === 0 && (res.failedCount ?? 0) === 0) {
+    return 'ส่งประกาศแล้ว แต่ยืนยันจำนวนผู้รับไม่ได้';
+  }
   return `ส่งประกาศสำเร็จ ${res.successCount} ราย`;
 }

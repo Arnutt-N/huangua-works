@@ -329,8 +329,6 @@ export function BroadcastClient() {
                   const when = formatSendAt(item);
                   return (
                     <tr key={item.id} className="hover:bg-accent/5">
-                      {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- §
-                          rule มอง td/tr ใน tbody เป็น "control" เมื่อไม่มี text node ตรง ๆ (false positive) */}
                       <td className="px-4 py-3">
                         <div className="flex items-start gap-3">
                           <span

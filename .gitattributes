@@ -1,0 +1,3 @@
+# § บังคับ LF ทุกไฟล์ text — เดิม Windows commit CRLF ทำให้ PR หนึ่ง rewrite ทั้งไฟล์ (engine.ts +72 บรรทัด)
+#   และ git blame เสียทั้งไฟล์; text=auto ปล่อย binary ไว้ตามเดิม
+* text=auto eol=lf

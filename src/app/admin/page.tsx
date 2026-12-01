@@ -27,6 +27,7 @@ import {
   isDailySnapshot,
   statusCountsFromSnapshot,
   monthOverMonthChange,
+  monthOverMonthLabel,
   summarizeTrendWindows,
   totalCasesFromSnapshot,
 } from '@/lib/cases/stats';
@@ -38,67 +39,66 @@ export default async function AdminDashboardPage() {
   const { user: staffUser } = await requireStaff();
   const db = await getDb();
 
-  // § ดึง latest stats from case_stats_daily (refresh โดย cron)
-  const latest = await firstOrUndefined(
-    db.select().from(caseStatsDaily).orderBy(desc(caseStatsDaily.date)).limit(1),
-  );
-
-  // § ดึง daily trend ย้อนหลัง 90 วัน
-  const dailyRows = await db
-    .select({
-      date: caseStatsDaily.date,
-      totalReceived: caseStatsDaily.totalReceived,
-      totalClosed: caseStatsDaily.totalClosed,
-      totalInProgress: caseStatsDaily.totalInProgress,
-      metadata: caseStatsDaily.metadata,
-    })
-    .from(caseStatsDaily)
-    .orderBy(desc(caseStatsDaily.date))
-    .limit(90);
-
-  // § นับ cases by status (live count - ไม่พึ่ง case_stats_daily เพราะอาจเก่า)
-  const statusCounts = await db
-    .select({ status: cases.status, c: count() })
-    .from(cases)
-    .groupBy(cases.status);
+  // § 6 query ต่อไปนี้ไม่ขึ้นแก่กัน — ยิงพร้อมกัน ลด serial round trip 6 → 1 ต่อ request
+  //   (เดิม await ทีละตัวหลัง requireStaff ทำให้แดชบอร์ดช้าตามจำนวน round trip)
+  const now = new Date();
+  const [latest, dailyRows, statusCounts, categoryCounts, deptCounts, slaResult] = await Promise.all([
+    // § ดึง latest stats from case_stats_daily (refresh โดย cron)
+    firstOrUndefined(
+      db.select().from(caseStatsDaily).orderBy(desc(caseStatsDaily.date)).limit(1),
+    ),
+    // § ดึง daily trend ย้อนหลัง 90 วัน
+    db
+      .select({
+        date: caseStatsDaily.date,
+        totalReceived: caseStatsDaily.totalReceived,
+        totalClosed: caseStatsDaily.totalClosed,
+        totalInProgress: caseStatsDaily.totalInProgress,
+        metadata: caseStatsDaily.metadata,
+      })
+      .from(caseStatsDaily)
+      .orderBy(desc(caseStatsDaily.date))
+      .limit(90),
+    // § นับ cases by status (live count - ไม่พึ่ง case_stats_daily เพราะอาจเก่า)
+    db
+      .select({ status: cases.status, c: count() })
+      .from(cases)
+      .groupBy(cases.status),
+    // § นับ cases by category (top 10)
+    db
+      .select({ id: categories.id, name: categories.name, c: count() })
+      .from(cases)
+      .leftJoin(categories, eq(cases.categoryId, categories.id))
+      .groupBy(categories.id, categories.name)
+      .orderBy(desc(count()))
+      .limit(10),
+    // § นับ cases by department
+    db
+      .select({ id: departments.id, name: departments.name, c: count() })
+      .from(cases)
+      .leftJoin(departments, eq(cases.departmentId, departments.id))
+      .where(isNotNull(departments.id))
+      .groupBy(departments.id, departments.name)
+      .orderBy(desc(count())),
+    // § SLA breach count (open + dueDate < now)
+    firstOrUndefined(
+      db
+        .select({ c: count() })
+        .from(cases)
+        .where(
+          and(
+            inArray(cases.status, OPEN_STATUSES),
+            isNotNull(cases.dueDate),
+            lt(cases.dueDate, now),
+          ),
+        ),
+    ),
+  ]);
 
   const statusMap = new Map<CaseStatus, number>(
     statusCounts.map((r) => [r.status as CaseStatus, Number(r.c)]),
   );
   const totalCases = statusCounts.reduce((sum, r) => sum + Number(r.c), 0);
-
-  // § นับ cases by category (top 10)
-  const categoryCounts = await db
-    .select({ id: categories.id, name: categories.name, c: count() })
-    .from(cases)
-    .leftJoin(categories, eq(cases.categoryId, categories.id))
-    .groupBy(categories.id, categories.name)
-    .orderBy(desc(count()))
-    .limit(10);
-
-  // § นับ cases by department
-  const deptCounts = await db
-    .select({ id: departments.id, name: departments.name, c: count() })
-    .from(cases)
-    .leftJoin(departments, eq(cases.departmentId, departments.id))
-    .where(isNotNull(departments.id))
-    .groupBy(departments.id, departments.name)
-    .orderBy(desc(count()));
-
-  // § SLA breach count (open + dueDate < now)
-  const now = new Date();
-  const slaResult = await firstOrUndefined(
-    db
-      .select({ c: count() })
-      .from(cases)
-      .where(
-        and(
-          inArray(cases.status, OPEN_STATUSES),
-          isNotNull(cases.dueDate),
-          lt(cases.dueDate, now),
-        ),
-      ),
-  );
   const slaBreach = Number(slaResult?.c ?? 0);
 
   // § คำนวณ KPI values — snapshot มาจาก cron ตามมาตรฐานเดียวกับ live fallback
@@ -145,13 +145,11 @@ export default async function AdminDashboardPage() {
   // § เทียบช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้าตาม Bangkok date key ปฏิทิน
   //   ไม่ใช้ slice(-N) จากจำนวนแถว เพราะวันที่ข้อมูลขาดจะเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
   const trendSummary = summarizeTrendWindows(trendPoints, bangkokDateKey(now));
-  const { recentIntakeVelocity, missingCurrent30Days, missingPrevious30Days } = trendSummary;
+  const { recentIntakeVelocity } = trendSummary;
 
   // § งดเปอร์เซ็นต์เมื่อช่วงข้อมูลขาดหรือฐานเป็นศูนย์ — ไม่มีข้อมูลไม่เท่ากับ 0 เรื่อง (ข้อ dashboard)
   const mom = monthOverMonthChange(trendSummary);
-  const momLabel = mom === null
-    ? `ข้อมูลไม่ครบ ${Math.max(missingCurrent30Days, missingPrevious30Days)} วัน — งดเทียบเดือน`
-    : 'เทียบกับเดือนที่ผ่านมา';
+  const momLabel = monthOverMonthLabel(trendSummary);
   const monthOverMonthTrend = {
     value: mom === null ? '—' : `${mom.pct >= 0 ? '+' : ''}${mom.pct}%`,
     direction: mom?.direction ?? 'flat' as const,

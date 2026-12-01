@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb, type DbOrTx } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
 import { chatConversations, chatMessages, lineUsers } from '@/lib/db/schema';
@@ -55,19 +55,6 @@ export async function findInboundByLineMessageId(db: DbOrTx, lineMessageId: stri
       .where(eq(chatMessages.lineMessageId, lineMessageId))
       .limit(1),
   )) ?? null;
-}
-
-/** มีข้อความบอทตอบหลังเวลาที่กำหนดไหม — redelivery ที่ไม่เคยได้คำตอบต้องตอบซ่อม */
-export async function hasBotReplyAfter(conversationId: string, after: Date): Promise<boolean> {
-  const db = await getDb();
-  const row = await firstOrUndefined(
-    db
-      .select({ id: chatMessages.id })
-      .from(chatMessages)
-      .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.sender, 'bot'), gt(chatMessages.createdAt, after)))
-      .limit(1),
-  );
-  return row !== undefined;
 }
 
 interface InboundPayloadArgs {

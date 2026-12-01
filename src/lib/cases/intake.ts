@@ -16,7 +16,7 @@ import {
   type IntakeConsentVia,
 } from './citizen-access';
 import { notifyNewCase } from '../notify';
-import { NOTIFY_CHANNELS, decideOutcome, readSettlements, unsettledChannels, type DeliveryOutcome } from '../notify/settlement';
+import { decideOutcome, readSettlements, unsettledChannels, type DeliveryOutcome } from '../notify/settlement';
 
 // § lease ครอบระหว่างส่ง — ถ้า worker หยุด รอบถัดไป re-claim เมื่อหมดเวลา (กัน stuck 'sending')
 const CLAIM_LEASE_MS = 60_000;
@@ -190,14 +190,16 @@ export async function createCaseInTx(db: DbOrTx, input: CaseIntakeInput): Promis
         submittedBy: submitterId,
         departmentId: category.defaultDepartmentId || null,
         dueDate,
-        attachments: storageKeys ? JSON.stringify(storageKeys) : null,
-        metadata: JSON.stringify({
+        // § ส่ง object/array ตรง ๆ ให้ drizzle jsonb serialize เอง — JSON.stringify ก่อน insert
+        //   จะเก็บ JSON string scalar (typeof = 'string') ทำให้ object-spread updater ทิ้ง fiscalYear/source
+        attachments: storageKeys?.length ? storageKeys : null,
+        metadata: {
           fiscalYear,
           source: input.channel,
           ...(input.origin === 'liff' ? { origin: 'liff' } : {}),
           // § ไม่เก็บ ipAddress/userAgent ที่นี่ — IP อยู่ใน auditLogs (มี retention ลบตาม
           // cleanup-audit-logs) ส่วน cases.metadata ไม่มีลบ เก็บถาวรขัด PDPA retention
-        }),
+        },
         trackingCode: null,
       };
 
@@ -288,47 +290,47 @@ export async function dispatchPendingCaseNotifications(limit = 20): Promise<{
   const now = new Date();
   const owner = generateId();
   const leaseUntil = new Date(now.getTime() + CLAIM_LEASE_MS);
-  // § re-claim งาน pending ที่ครบ nextAttemptAt (ล้มเหลวชั่วคราว) ก่อน แล้วค่อย 'sending'
-  //   ที่ lease หมด (worker หยุดกลางรอบ) — เงื่อนไข due ใน SQL + limit ที่ IN-list
-  //   ไม่ให้ claim เกิน batch ที่จะประมวลผลจริง (ข้อ 2)
-  const pendingIds = db
+  // § กู้แถว 'sending' ที่ lease หมดก่อน แล้วค่อย claim งาน pending ด้วยงบที่เหลือ
+  //   เดิมคำนวณ recoveryBudget = limit - rows.length หลัง claim pending จนเต็ม limit
+  //   ทำให้ budget เป็น 0 เสมอเมื่อมีงานค้างพอ และแถวที่ worker ตายค้างไม่เคยถูกกู้เลย
+  const stuckIds = db
     .select({ id: caseNotifications.id })
     .from(caseNotifications)
     .where(and(
-      eq(caseNotifications.status, 'pending'),
-      or(isNull(caseNotifications.nextAttemptAt), lte(caseNotifications.nextAttemptAt, now)),
+      eq(caseNotifications.status, 'sending'),
+      or(isNull(caseNotifications.claimedUntil), lt(caseNotifications.claimedUntil, now)),
     ))
     .limit(limit);
-  const claimed = await db
+  const recovered = await db
     .update(caseNotifications)
     .set({ status: 'sending', leaseOwner: owner, claimedUntil: leaseUntil, updatedAt: now })
-    // § ซ้ำเงื่อนไข status ใน UPDATE ด้วย — claim ต้อง atomic กันคำขออื่น (inline/cron) แย่งแถวเดียวกัน
-    .where(and(eq(caseNotifications.status, 'pending'), inArray(caseNotifications.id, pendingIds)))
+    .where(and(
+      eq(caseNotifications.status, 'sending'),
+      // § ตรวจ lease ซ้ำใน UPDATE กันแย่งแถวที่ worker อื่นเพิ่ง claim (lease ยังไม่หมด)
+      or(isNull(caseNotifications.claimedUntil), lt(caseNotifications.claimedUntil, now)),
+      inArray(caseNotifications.id, stuckIds),
+    ))
     .returning();
-  let rows = claimed;
-  // § กัน capacity สำหรับ expired lease — เดิม scan รอบสองทำงานทุก batch แม้ pending เต็ม limit
-  //   แล้ว ทำให้ recovery ถูกเบียดและแถว 'sending' ที่หมด lease ค้างจนกว่าจะได้คิว
-  const recoveryBudget = limit - rows.length;
-  if (recoveryBudget > 0) {
-    const stuckIds = db
+  let rows = recovered;
+  // § งาน pending ใช้ budget ที่เหลือ — เงื่อนไข due ใน SQL + limit ที่ IN-list
+  //   ไม่ให้ claim เกิน batch ที่จะประมวลผลจริง (ข้อ 2)
+  const pendingBudget = limit - rows.length;
+  if (pendingBudget > 0) {
+    const pendingIds = db
       .select({ id: caseNotifications.id })
       .from(caseNotifications)
       .where(and(
-        eq(caseNotifications.status, 'sending'),
-        or(isNull(caseNotifications.claimedUntil), lt(caseNotifications.claimedUntil, now)),
+        eq(caseNotifications.status, 'pending'),
+        or(isNull(caseNotifications.nextAttemptAt), lte(caseNotifications.nextAttemptAt, now)),
       ))
-      .limit(recoveryBudget);
-    const recovered = await db
+      .limit(pendingBudget);
+    const claimed = await db
       .update(caseNotifications)
       .set({ status: 'sending', leaseOwner: owner, claimedUntil: leaseUntil, updatedAt: now })
-      .where(and(
-        eq(caseNotifications.status, 'sending'),
-        // § ตรวจ lease ซ้ำใน UPDATE กันแย่งแถวที่ worker อื่นเพิ่ง claim (lease ยังไม่หมด)
-        or(isNull(caseNotifications.claimedUntil), lt(caseNotifications.claimedUntil, now)),
-        inArray(caseNotifications.id, stuckIds),
-      ))
+      // § ซ้ำเงื่อนไข status ใน UPDATE ด้วย — claim ต้อง atomic กันคำขออื่น (inline/cron) แย่งแถวเดียวกัน
+      .where(and(eq(caseNotifications.status, 'pending'), inArray(caseNotifications.id, pendingIds)))
       .returning();
-    rows = [...rows, ...recovered];
+    rows = [...rows, ...claimed];
   }
   return dispatchClaimed(db, rows);
 }
@@ -392,6 +394,8 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
     const settled = readSettlements(row.sentChannels);
     const remaining = unsettledChannels(settled);
     let outcome: DeliveryOutcome;
+    // § ช่องทางที่ขอส่งแต่ไม่มีผลตอบกลับเลย (fail-open) — ต่างจาก explicit retryable ที่ provider ตอบ 503
+    let silentDrop = false;
     try {
       const deliveries = remaining.length === 0
         ? []
@@ -403,6 +407,8 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
             location: row.location ?? undefined,
           }, remaining);
       outcome = decideOutcome(settled, remaining, deliveries);
+      const answered = new Set(deliveries.map((d) => d.channel));
+      silentDrop = remaining.some((channel) => !answered.has(channel));
     } catch (error) {
       // § notifyNewCase ไม่ควร throw — ถ้าเกิด provider ยังไม่ถูกเรียกอย่างน่าเชื่อถือ ถือเป็น retryable
       outcome = {
@@ -411,17 +417,21 @@ async function dispatchClaimed(db: Awaited<ReturnType<typeof getDb>>, rows: (typ
         error: error instanceof Error ? error.message : String(error),
         settlements: settled,
       };
+      silentDrop = remaining.length > 0;
     }
     // § นับจากสถานะที่เขียนจริง (หลังบังคับเพดานรอบ) — ไม่ใช่จาก outcome ก่อนเขียน
     const written = await persistOutcome(db, row, outcome);
     if (written === 'lost-ownership') tally.skipped++;
-    else if (written === 'unknown') tally.pending++;
-    else tally[written]++;
+    else if (written === 'unknown') {
+      // § เขียนผลไม่สำเร็จหลัง provider ถูกเรียก — ผลจริงไม่ทราบ ต้องเห็นเป็น inconclusive ด้วย
+      tally.pending++;
+      tally.inconclusive++;
+    } else tally[written]++;
 
-    // § ช่องทางที่ขอส่งแต่ไม่มีผลกลับมา (fail-open ให้ retry อีกรอบ) ยังไม่ใช่ "ส่งแล้ว"
-    //   tally.inconclusive = จำนวนแถวที่ไม่มีช่องทางใดยืนยันผล แต่ถูกจัดเป็น pending ตามนโยบาย fail-open
-    //   อ่านจาก outcome.settlements (ผลรอบนี้รวมกับเดิม) ไม่ใช่ row.sentChannels ที่เป็นค่าก่อนเริ่ม
-    if (written === 'pending' && unsettledChannels(outcome.settlements).length === NOTIFY_CHANNELS.length) {
+    // § inconclusive = ช่องทางที่ขอส่งแล้วไม่มีคำตอบกลับมาเลย หรือเขียนผลไม่สำเร็จ
+    //   เดิมนับก็ต่อเมื่อไม่มีช่องทาง settled ครบทุกช่อง ทำให้ (ก) dual-503 ที่ตอบชัดว่า retryable
+    //   ถูกนับ inconclusive ผิด และ (ข) ช่องเดียวที่เงียบหายไม่ถูกนับเลย
+    if (written === 'pending' && silentDrop) {
       tally.inconclusive++;
     }
   }
