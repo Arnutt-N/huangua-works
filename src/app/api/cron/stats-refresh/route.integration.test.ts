@@ -2,6 +2,7 @@ import { and, count, eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, describe, expect, it, test } from 'vitest';
 import { closeDb, getDb } from '@/lib/db';
+import { assertDisposableDatabase } from '@/lib/db/disposable-test-db';
 import { cases, caseStatsDaily } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { bangkokDateKey, isDailySnapshot, shiftBangkokDateKey, statusCountsFromSnapshot, totalCasesFromSnapshot } from '@/lib/cases/stats';
@@ -342,4 +343,89 @@ describe('cron/stats-refresh · มาตรฐานสถานะ', () => {
       if (!oldRowExisted) await db.delete(caseStatsDaily).where(eq(caseStatsDaily.date, twoDaysAgo));
     }
   });
+  test.skipIf(process.env.STATS_BOUNDARY_DISPOSABLE !== '1')('เก็บ metadata เดิมเมื่อ reconcile พร้อมกัน', async () => {
+    await assertDisposableDatabase();
+    const db = await getDb();
+    const day = shiftBangkokDateKey(bangkokDateKey(new Date()), -20);
+    const metadata = { dayVersion: 2, note: 'keep', statusCounts: { received: 7, closed: 3, rejected: 1, inProgress: 3 } };
+    await db.insert(caseStatsDaily).values({ id: generateId(), date: day }).onConflictDoNothing({ target: caseStatsDaily.date });
+    await db.update(caseStatsDaily).set({ metadata, totalReceived: 999, totalClosed: 999 })
+      .where(eq(caseStatsDaily.date, day));
+    const request = () => new NextRequest('http://localhost/api/cron/stats-refresh', {
+      headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+    });
+
+    const results = await Promise.all([GET(request()), GET(request())]);
+    expect(results.map((response) => response.status)).toEqual([200, 200]);
+    const [snapshot] = await db.select().from(caseStatsDaily).where(eq(caseStatsDaily.date, day));
+    expect(snapshot?.metadata).toMatchObject({ note: 'keep', statusCounts: metadata.statusCounts });
+    expect(isDailySnapshot(snapshot?.metadata)).toBe(true);
+    expect(snapshot?.totalReceived).toBe(0);
+    expect(snapshot?.totalClosed).toBe(0);
+  });
+
+  test.skipIf(process.env.STATS_BOUNDARY_DISPOSABLE !== '1')('อัปเกรด metadata ที่เป็น JSON null', async () => {
+    await assertDisposableDatabase();
+    const db = await getDb();
+    const day = shiftBangkokDateKey(bangkokDateKey(new Date()), -21);
+    await db.insert(caseStatsDaily).values({ id: generateId(), date: day }).onConflictDoNothing({ target: caseStatsDaily.date });
+    await db.execute(sql`UPDATE case_stats_daily SET metadata = 'null'::jsonb WHERE date = ${day}`);
+
+    const response = await GET(new NextRequest('http://localhost/api/cron/stats-refresh', {
+      headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+    }));
+    expect(response.status).toBe(200);
+    const [snapshot] = await db.select().from(caseStatsDaily).where(eq(caseStatsDaily.date, day));
+    expect(isDailySnapshot(snapshot?.metadata)).toBe(true);
+  });
+
+  test.skipIf(process.env.STATS_BOUNDARY_DISPOSABLE !== '1')('เก็บ precision ของยอดสะสมใน metadata', async () => {
+    await assertDisposableDatabase();
+    const db = await getDb();
+    const day = shiftBangkokDateKey(bangkokDateKey(new Date()), -22);
+    await db.insert(caseStatsDaily).values({ id: generateId(), date: day }).onConflictDoNothing({ target: caseStatsDaily.date });
+    await db.execute(sql`UPDATE case_stats_daily SET metadata = '{"dayVersion":2,"statusCounts":{"received":9007199254740993}}'::jsonb WHERE date = ${day}`);
+
+    const response = await GET(new NextRequest('http://localhost/api/cron/stats-refresh', {
+      headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+    }));
+    expect(response.status).toBe(200);
+    const rows = await db.execute<{ received: string }>(sql`SELECT metadata #>> '{statusCounts,received}' AS received FROM case_stats_daily WHERE date = ${day}`);
+    expect(rows[0]?.received).toBe('9007199254740993');
+  });
+
+  test.skipIf(process.env.STATS_BOUNDARY_DISPOSABLE !== '1')('boundary ยอดย้อนหลังแยกวันกรุงเทพและไม่นับ rejected เป็นปิด', async () => {
+    await assertDisposableDatabase();
+    const db = await getDb();
+    const day = shiftBangkokDateKey(bangkokDateKey(new Date()), -35);
+    const previous = shiftBangkokDateKey(day, -1);
+    const boundary = Date.parse(`${day}T00:00:00Z`) - 7 * 3600_000;
+    const fixtures = [
+      { status: 'pending' as const, createdAt: new Date(boundary - 1), closedAt: null },
+      { status: 'pending' as const, createdAt: new Date(boundary), closedAt: null },
+      { status: 'closed' as const, createdAt: new Date(boundary + 1), closedAt: new Date(boundary + 1) },
+      { status: 'rejected' as const, createdAt: new Date(boundary + 2), closedAt: new Date(boundary + 2) },
+    ];
+    const rows = fixtures.map((fixture) => ({
+      ...fixture,
+      id: generateId(),
+      title: `it-stats-boundary-${RUN}`,
+      description: 'ข้อมูลสมมติ',
+      location: '',
+      categoryId: `it-stats-cat-${RUN}`,
+      submittedBy: `it-stats-user-${RUN}`,
+      updatedAt: fixture.createdAt,
+    }));
+    createdCaseIds.push(...rows.map((row) => row.id));
+    await db.insert(cases).values(rows);
+
+    const response = await GET(new NextRequest('http://localhost/api/cron/stats-refresh', {
+      headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+    }));
+    expect(response.status).toBe(200);
+    const snapshots = await db.select().from(caseStatsDaily).where(inArray(caseStatsDaily.date, [previous, day]));
+    expect(snapshots.find((row) => row.date === previous)?.totalReceived).toBe(1);
+    expect(snapshots.find((row) => row.date === day)).toMatchObject({ totalReceived: 3, totalClosed: 1 });
+  });
+
 });

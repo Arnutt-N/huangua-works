@@ -107,7 +107,7 @@ async function main(): Promise<void> {
   const mode: GateMode = process.argv.includes('--structure-only') ? 'structure-only' : 'migrated';
   // § --structure-only หมายถึง "ไม่ตรวจ ledger" — ห้ามอ่าน ledger/hash/journal เพื่อยืนยันโหมดนั้น
   if (mode === 'structure-only') {
-    const sql = postgres(url);
+    const sql = postgres(url, { prepare: false, connect_timeout: 10 });
     try {
       const catalog = { ...(await readStructure(sql)), ledger: null };
       const result = evaluateSchema({ catalog, requiredMigrations: [], mode });
@@ -122,7 +122,7 @@ async function main(): Promise<void> {
     }
     return;
   }
-  const sql = postgres(url);
+  const sql = postgres(url, { prepare: false, connect_timeout: 10 });
   try {
     const result = evaluateSchema({
       catalog: await readCatalog(sql),

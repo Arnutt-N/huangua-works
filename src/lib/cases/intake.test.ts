@@ -1,6 +1,12 @@
 import { getTableName } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { afterMock } = vi.hoisted(() => ({ afterMock: vi.fn() }));
+vi.mock('next/server', async (importOriginal) => ({
+  ...await importOriginal<typeof import('next/server')>(),
+  after: afterMock,
+}));
+
 /**
  * createCase — ตรวจสองพฤติกรรมที่แก้ใน PR ความปลอดภัย
  *
@@ -174,6 +180,7 @@ function webInput(over: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  afterMock.mockReset();
   mockState.collisionsRemaining = 0;
   mockState.conflictWinner = null;
   mockState.existingUsers = [];
@@ -183,6 +190,28 @@ beforeEach(() => {
 });
 
 describe('createCase · ลูปกันชนของ trackingCode', () => {
+  it('กำหนดงานแจ้งเตือนหลังตอบกลับเมื่อบันทึกเคสสำเร็จ', async () => {
+    const result = await createCase(webInput());
+
+    expect(result.ok).toBe(true);
+    expect(afterMock).toHaveBeenCalledOnce();
+    expect(afterMock).toHaveBeenCalledWith(expect.any(Function));
+    const updatesBefore = mockDb.update.mock.calls.length;
+    await afterMock.mock.calls[0]![0]();
+    expect(mockDb.update.mock.calls.length).toBeGreaterThan(updatesBefore);
+  });
+
+  it('ไม่มี request context ยังคืนผลสำเร็จและให้ cron ส่งจาก outbox', async () => {
+    afterMock.mockImplementationOnce(() => { throw new Error('no request context'); });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await createCase(webInput());
+      expect(result.ok).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('ใช้รหัสแรกที่ไม่ชน', async () => {
     const result = await createCase(webInput());
 

@@ -350,6 +350,12 @@ export const cases = pgTable(
     districtIdx: index('cases_district_id_idx').on(table.districtId),
     subDistrictIdx: index('cases_sub_district_id_idx').on(table.subDistrictId),
     createdAtIdx: index('cases_created_at_idx').on(table.createdAt),
+    closedAtIdx: index('cases_closed_at_closed_idx')
+      .on(table.closedAt)
+      .where(sql`status = 'closed' AND closed_at IS NOT NULL`),
+    dueDateIdx: index('cases_due_date_idx')
+      .on(table.dueDate)
+      .where(sql`due_date IS NOT NULL`),
     // § partial unique index — เฉพาะ row ที่มี tracking_code (เคสใหม่); null (เคสเก่า) ไม่นับซ้ำ
     trackingCodeIdx: uniqueIndex('cases_tracking_code_idx')
       .on(table.trackingCode)

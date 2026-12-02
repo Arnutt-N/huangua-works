@@ -35,6 +35,11 @@ vi.mock('../settings', () => ({
   ),
 }));
 
+vi.mock('./welcome', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./welcome')>();
+  return { ...actual, getWelcomeMessages: vi.fn(actual.getWelcomeMessages) };
+});
+
 vi.mock('./intent-matcher', () => ({ matchIntent: vi.fn(async () => null) }));
 vi.mock('./faq-matcher', () => ({ matchFaq: vi.fn(async () => null) }));
 vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
@@ -47,6 +52,7 @@ vi.mock('@/lib/cases/citizen-access', () => ({ findTrackableCase: vi.fn(async ()
 
 import { handleEvent } from './engine';
 import { createRecordingTransport } from '../conversation/recording-transport';
+import { getWelcomeMessages } from './welcome';
 
 function friendEvent(type: 'follow' | 'unfollow', webhookEventId: string) {
   return {
@@ -88,5 +94,22 @@ describe('handleEvent · friend events', () => {
     const transport = createRecordingTransport();
     await handleEvent(friendEvent('follow', 'evt-follow-2'), transport);
     expect(transport.calls.filter((c) => c.kind === 'reply')).toHaveLength(1);
+  });
+
+  it('ไม่มี welcome ไม่ทำให้ follow ล้ม', async () => {
+    vi.mocked(getWelcomeMessages).mockResolvedValueOnce([]);
+    const transport = createRecordingTransport();
+    await expect(handleEvent(friendEvent('follow', 'evt-empty'), transport)).resolves.toBeUndefined();
+    expect(transport.calls.filter((call) => call.kind === 'reply')).toHaveLength(0);
+  });
+
+  it('welcome แบบ flex ถูกบันทึกเป็น flex และส่งให้ผู้ใช้', async () => {
+    const message = { type: 'flex' as const, altText: 'สวัสดี', contents: { type: 'bubble' } };
+    vi.mocked(getWelcomeMessages).mockResolvedValueOnce([message]);
+    const transport = createRecordingTransport();
+    await handleEvent(friendEvent('follow', 'evt-flex'), transport);
+    const values = mockDb.insert.mock.results.flatMap((result) => result.value.values.mock.calls.flat());
+    expect(values.flat()).toContainEqual(expect.objectContaining({ messageType: 'flex', flexPayload: message.contents }));
+    expect(transport.calls.find((call) => call.kind === 'reply')).toMatchObject({ messages: [message] });
   });
 });

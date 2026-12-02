@@ -341,7 +341,13 @@ async function processOne(
     throw error; // § BarrierDeferred ต้องปล่อย lease ที่ caller
   }
   // § commit แล้วเท่านั้น — หน้าจอเจ้าหน้าที่เห็นเฉพาะสิ่งที่อยู่ใน DB
-  for (const fn of postCommit) fn();
+  for (const fn of postCommit) {
+    try {
+      fn();
+    } catch (error) {
+      console.error('[line-webhook] post-commit notification failed', { id: row.id, error });
+    }
+  }
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   if (replies.length > 0 && row.replyToken) {
@@ -685,14 +691,7 @@ async function handleFollowEvent(
     : await transport.getProfile(event.source.userId).catch(() => null);
   const replies = await getWelcomeMessages({ displayName: profile?.displayName ?? null, followCount });
 
-  // คงพฤติกรรมเดิม: บันทึกแค่ข้อความแรกเป็น text
-  await db.insert(chatMessages).values({
-    id: generateId(),
-    conversationId,
-    sender: 'bot',
-    messageType: 'text',
-    textContent: (replies[0] as { type: 'text'; text: string }).text,
-  });
+  await persistBotReplies(db, conversationId, replies.slice(0, 1));
 
   return replies;
 }

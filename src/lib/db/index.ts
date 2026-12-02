@@ -5,11 +5,8 @@ import * as schema from './schema';
 /**
  * DB — PostgreSQL connection singleton (postgres-js, pure JS, no native build)
  *
- * Migrated from better-sqlite3 (sync) → postgres-js (async).
  * - lazy-init: สร้าง pool เมื่อเรียกครั้งแรกเท่านั้น (avoid build-time connect)
  * - pool size 10 (mitigate postgres-js pure-JS overhead vs native)
- * - foreign_keys pragma ถูกลบ (SQLite-only — PG enforce FK ที่ column definition)
- * - WAL pragma ถูกลบ (PG ใช้ MVCC ไม่ใช้ WAL mode toggle)
  */
 
 let dbInstance: PostgresJsDatabase<typeof schema> | null = null;

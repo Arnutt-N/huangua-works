@@ -39,32 +39,27 @@ export default async function AdminDashboardPage() {
   const { user: staffUser } = await requireStaff();
   const db = await getDb();
 
-  // § 6 query ต่อไปนี้ไม่ขึ้นแก่กัน — ยิงพร้อมกัน ลด serial round trip 6 → 1 ต่อ request
+  // § query ต่อไปนี้ไม่ขึ้นแก่กัน — ยิงพร้อมกันเพื่อลดเวลารอฐานข้อมูล
   //   (เดิม await ทีละตัวหลัง requireStaff ทำให้แดชบอร์ดช้าตามจำนวน round trip)
   const now = new Date();
-  const [latest, dailyRows, statusCounts, categoryCounts, deptCounts, slaResult] = await Promise.all([
-    // § ดึง latest stats from case_stats_daily (refresh โดย cron)
-    firstOrUndefined(
-      db.select().from(caseStatsDaily).orderBy(desc(caseStatsDaily.date)).limit(1),
-    ),
-    // § ดึง daily trend ย้อนหลัง 90 วัน
+  const [dailyRows, statusCounts, categoryCounts, deptCounts, slaResult] = await Promise.all([
     db
       .select({
         date: caseStatsDaily.date,
         totalReceived: caseStatsDaily.totalReceived,
         totalClosed: caseStatsDaily.totalClosed,
         totalInProgress: caseStatsDaily.totalInProgress,
+        avgResolutionDays: caseStatsDaily.avgResolutionDays,
         metadata: caseStatsDaily.metadata,
       })
       .from(caseStatsDaily)
       .orderBy(desc(caseStatsDaily.date))
       .limit(90),
-    // § นับ cases by status (live count - ไม่พึ่ง case_stats_daily เพราะอาจเก่า)
+    // § นับสถานะจากข้อมูลปัจจุบัน เพราะ snapshot อาจเก่า
     db
       .select({ status: cases.status, c: count() })
       .from(cases)
       .groupBy(cases.status),
-    // § นับ cases by category (top 10)
     db
       .select({ id: categories.id, name: categories.name, c: count() })
       .from(cases)
@@ -72,7 +67,6 @@ export default async function AdminDashboardPage() {
       .groupBy(categories.id, categories.name)
       .orderBy(desc(count()))
       .limit(10),
-    // § นับ cases by department
     db
       .select({ id: departments.id, name: departments.name, c: count() })
       .from(cases)
@@ -80,7 +74,6 @@ export default async function AdminDashboardPage() {
       .where(isNotNull(departments.id))
       .groupBy(departments.id, departments.name)
       .orderBy(desc(count())),
-    // § SLA breach count (open + dueDate < now)
     firstOrUndefined(
       db
         .select({ c: count() })
@@ -94,6 +87,7 @@ export default async function AdminDashboardPage() {
         ),
     ),
   ]);
+  const latest = dailyRows[0];
 
   const statusMap = new Map<CaseStatus, number>(
     statusCounts.map((r) => [r.status as CaseStatus, Number(r.c)]),
@@ -207,7 +201,7 @@ export default async function AdminDashboardPage() {
     <AdminShell user={staffUser} active="dashboard" title="แดชบอร์ดเจ้าหน้าที่">
       {!hasDailyTrend && (
         <p className="mb-4 text-sm text-muted">
-          ยังไม่มีข้อมูลแนวโน้มรายวัน — รอให้ cron สรุปสถิติอย่างน้อยหนึ่งวันก่อน แทนการแสดงยอดรวมเฉลี่ยรายวัน
+          ยังไม่มีข้อมูลแนวโน้มรายวัน กรุณารอการสรุปข้อมูลอย่างน้อยหนึ่งวัน
         </p>
       )}
       <AdminDashboardView
