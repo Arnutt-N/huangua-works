@@ -1,0 +1,2 @@
+CREATE INDEX "cases_closed_at_closed_idx" ON "cases" USING btree ("closed_at") WHERE status = 'closed' AND closed_at IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "cases_due_date_idx" ON "cases" USING btree ("due_date") WHERE due_date IS NOT NULL;

@@ -11,6 +11,7 @@ vi.mock('../conversation', () => ({
 
 vi.mock('@/lib/db', () => ({
   getDb: vi.fn(async () => ({
+    execute: async () => [{ position: 2 }],
     select: () => ({
       from: () => ({
         where: () => ({

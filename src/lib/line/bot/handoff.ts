@@ -1,6 +1,5 @@
-import { asc, eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '@/lib/db';
-import { chatConversations } from '@/lib/db/schema';
 import type { LineOutgoingMessage } from '../types';
 import { handoffNotifyFlex } from '../messages/flex';
 import { getChatSetting } from '../settings';
@@ -37,11 +36,16 @@ export async function triggerHandoff(
 }
 
 async function waitingPosition(db: DbOrTx, conversationId: string): Promise<number> {
-  const waiting = await db
-    .select({ id: chatConversations.id })
-    .from(chatConversations)
-    .where(eq(chatConversations.mode, 'waiting_handoff'))
-    .orderBy(asc(chatConversations.updatedAt));
-  const index = waiting.findIndex((row) => row.id === conversationId);
-  return index === -1 ? waiting.length + 1 : index + 1;
+  const rows = await db.execute<{ position: number }>(sql`
+    WITH target AS (
+      SELECT updated_at, id FROM chat_conversations
+      WHERE id = ${conversationId} AND mode = 'waiting_handoff'
+    )
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+      THEN (count(*) FILTER (WHERE (updated_at, id) < (SELECT updated_at, id FROM target)) + 1)::int
+      ELSE (count(*) + 1)::int END AS position
+    FROM chat_conversations
+    WHERE mode = 'waiting_handoff'
+  `);
+  return Number(rows[0]!.position);
 }

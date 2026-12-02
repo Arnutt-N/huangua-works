@@ -2,8 +2,15 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { firstOrUndefined } from '@/lib/db/query-helpers';
+import { getTableName } from 'drizzle-orm';
 import AdminDashboardPage from './page';
+
+const dashboard = vi.hoisted(() => ({
+  snapshot: {
+    date: new Date('2026-10-31'), totalReceived: 10, totalInProgress: 5,
+    totalClosed: 5, avgResolutionDays: 2.5,
+  } as Record<string, unknown> | null,
+}));
 
 vi.mock('@/lib/auth/require-staff', () => ({
   requireStaff: vi.fn(async () => ({
@@ -19,15 +26,16 @@ vi.mock('@/lib/db', async () => {
   return {
     getDb: vi.fn(async () => ({
       select: () => ({
-        from: () => {
+        from: (table: Parameters<typeof getTableName>[0]) => {
           const builder = {
+            tableName: getTableName(table),
             leftJoin: () => builder,
             where: () => builder,
             groupBy: () => builder,
             orderBy: () => builder,
             limit: () => builder,
             then: (onFulfilled: (v: unknown) => unknown) =>
-              Promise.resolve([
+              Promise.resolve(getTableName(table) === 'case_stats_daily' ? (dashboard.snapshot ? [dashboard.snapshot] : []) : [
                 { status: 'received', c: 3 },
                 { status: 'in_progress', c: 2 },
                 { status: 'closed', c: 5 },
@@ -41,26 +49,22 @@ vi.mock('@/lib/db', async () => {
 });
 
 vi.mock('@/lib/db/query-helpers', () => ({
-  firstOrUndefined: vi.fn(async () => ({
-    c: 2, // mock slaBreach count = 2
-    date: new Date('2026-10-31'),
-    totalReceived: 10,
-    totalInProgress: 5,
-    totalClosed: 5,
-    avgResolutionDays: 2.5,
-  })),
+  firstOrUndefined: vi.fn(async (query: { tableName: string }) => query.tableName === 'case_stats_daily'
+    ? { date: new Date('2026-10-31'), totalReceived: 10, totalInProgress: 5, totalClosed: 5, avgResolutionDays: 2.5 }
+    : { c: 2 }),
 }));
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  dashboard.snapshot = {
+    date: new Date('2026-10-31'), totalReceived: 10, totalInProgress: 5,
+    totalClosed: 5, avgResolutionDays: 2.5,
+  };
 });
 
 async function renderWithSnapshot(row: Record<string, unknown>) {
-  // § first call = latest snapshot, second call = SLA aggregate
-  vi.mocked(firstOrUndefined)
-    .mockResolvedValueOnce(row as never)
-    .mockResolvedValueOnce({ c: 2 } as never);
+  dashboard.snapshot = row;
   render(await AdminDashboardPage());
 }
 
@@ -176,6 +180,14 @@ describe('AdminDashboardPage (admin/page)', () => {
 
   it('ไม่มี snapshot รายวัน → แจ้งว่ายังไม่มีแนวโน้ม แทนการแต่งจุดกราฟจากยอดรวม', async () => {
     await renderWithSnapshot({ c: 2, date: new Date('2026-11-26') });
+    expect(screen.getByText(/ยังไม่มีข้อมูลแนวโน้มรายวัน/)).toBeInTheDocument();
+  });
+
+  it('ไม่มี snapshot ในฐานข้อมูล → ใช้ยอดสถานะปัจจุบัน', async () => {
+    dashboard.snapshot = null;
+    render(await AdminDashboardPage());
+
+    expect(screen.getByRole('link', { name: /เรื่องรับทั้งหมด 10 คลิกเพื่อดูรายการ/ })).toBeInTheDocument();
     expect(screen.getByText(/ยังไม่มีข้อมูลแนวโน้มรายวัน/)).toBeInTheDocument();
   });
 

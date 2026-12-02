@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { after } from 'next/server';
 import { isUniqueViolation } from '../db/errors';
 import { getDb, type DbOrTx } from '../db';
 import { firstOrUndefined } from '../db/query-helpers';
@@ -74,9 +75,15 @@ export async function createCase(input: CaseIntakeInput): Promise<CaseIntakeResu
     result = intakeFailureFrom(error);
   }
   if (result.ok) {
-    // § ไม่รอ dispatch ในที่ path ของประชาชน — เคส+outbox commit แล้วจบ (201 ทันที)
-    // งานแจ้งเตือนส่งโดย cron worker; dispatch ที่ล้มเหลวหลัง commit ไม่พังคำตอบ (ข้อ 3)
-    void dispatchCaseNotification(result.caseId).catch(() => {});
+    const caseId = result.caseId;
+    // § outbox commit แล้ว แม้ไม่มี request context cron ยังรับช่วงส่งได้
+    try {
+      after(() => dispatchCaseNotification(caseId).catch((error) => {
+        console.error('[intake] notification dispatch failed', error);
+      }));
+    } catch (error) {
+      console.error('[intake] cannot schedule notification', error);
+    }
   }
   return result;
 }
