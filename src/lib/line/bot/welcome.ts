@@ -1,5 +1,6 @@
 import type { LineOutgoingMessage } from '../types';
-import { getChatSetting } from '../settings';
+import type { DbOrTx } from '@/lib/db';
+import { getChatSetting, type ChatSettingsScope } from '../settings';
 
 export interface WelcomeFill {
   displayName?: string | null;
@@ -17,7 +18,7 @@ export function fillWelcomeTemplate(text: string, fill: WelcomeFill): string {
     .replaceAll('{follow_count}', fill.followCount != null ? String(fill.followCount) : '');
 }
 
-export async function getWelcomeMessages(fill: WelcomeFill = {}): Promise<LineOutgoingMessage[]> {
-  const text = await getChatSetting('welcome_message');
+export async function getWelcomeMessages(fill: WelcomeFill = {}, context?: DbOrTx, scope?: ChatSettingsScope): Promise<LineOutgoingMessage[]> {
+  const text = await getChatSetting('welcome_message', context, scope);
   return [{ type: 'text', text: fillWelcomeTemplate(text, fill) }];
 }

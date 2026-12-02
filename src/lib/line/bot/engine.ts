@@ -15,7 +15,7 @@ import { parseResponseText } from './response-parser';
 import { startCaseFlow, processCaseFlow, handleConfirmPostback, type CaseFlowState } from './case-flow';
 import { isHandoffRequest, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
-import { getChatSetting } from '../settings';
+import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { caseStatusFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
@@ -164,11 +164,12 @@ export async function runEventEffects(
 ) {
   const userId = event.source.userId;
   if (!userId) return [];
+  const settingsScope: ChatSettingsScope = {};
 
   // § bot ปิด → routeToStaffWhileBotDisabled ส่ง typing เอง — อย่าส่งซ้ำตรงนี้
   // § compatibility path ไม่มี prepared — เรียกตรงได้เพราะไม่มี tx/lock ครองอยู่
   if (!prepared) {
-    const botEnabled = await getChatSetting('bot_enabled');
+    const botEnabled = await getChatSetting('bot_enabled', db, settingsScope);
     if (botEnabled && event.type === 'message' && event.message.type !== 'sticker') {
       await transport.showTyping(userId);
     }
@@ -179,10 +180,10 @@ export async function runEventEffects(
 
   switch (event.type) {
     case 'message': {
-      return handleMessageEvent(db, event, lineUser.id, conversation.id, conversation.mode, prepared?.media, afterCommit);
+      return handleMessageEvent(db, event, lineUser.id, conversation.id, conversation.mode, prepared?.media, afterCommit, settingsScope);
     }
     case 'follow':
-      return handleFollowEvent(db, event, lineUser.id, conversation.id, transport, prepared);
+      return handleFollowEvent(db, event, lineUser.id, conversation.id, transport, prepared, settingsScope);
     case 'postback':
       return handlePostbackEvent(db, event, conversation.id);
     case 'unfollow':
@@ -481,6 +482,7 @@ async function handleMessageEvent(
   mode: ConversationMode,
   preparedMedia?: MediaIngestResult,
   afterCommit: AfterCommit = runNow,
+  settingsScope?: ChatSettingsScope,
 ): Promise<LineOutgoingMessage[]> {
   const msg = event.message;
   const messageType: InboundMessageType = msg.type === 'image' ? 'image'
@@ -503,7 +505,7 @@ async function handleMessageEvent(
 
   // § อ่าน bot_enabled ก่อนบันทึกข้อความ — ถ้าบอทปิด ข้อความนี้ไม่มีใครตอบอัตโนมัติ
   // จึงต้องนับเป็น unread ของเจ้าหน้าที่ (เดิม reset เป็น 0 เพราะถือว่าบอทตอบแล้ว)
-  const botEnabled = await getChatSetting('bot_enabled');
+  const botEnabled = await getChatSetting('bot_enabled', db, settingsScope);
   const staffHandling = isHumanHandled(mode);
 
   // § ใช้ db ที่รับมา (tx ได้) — ทุก write ต้อง commit/rollback พร้อม effects transaction
@@ -546,7 +548,7 @@ async function handleMessageEvent(
     return routeToStaffWhileBotDisabled(db, conversationId, afterCommit);
   }
 
-  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit);
+  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit, settingsScope);
   if (routed.state !== undefined) await updateBotState(db, lineUserPk, routed.state);
   await persistBotReplies(db, conversationId, routed.replies);
   return routed.replies;
@@ -575,6 +577,7 @@ export async function routeBotMessage(
   conversationId: string,
   now: Date = new Date(),
   afterCommit: AfterCommit = runNow,
+  settingsScope?: ChatSettingsScope,
 ): Promise<{ replies: LineOutgoingMessage[]; state?: CaseFlowState | null }> {
   // § ตัดสินใจ route อย่างเดียว — ห้ามเขียน botState ที่นี่ (เขียนตอน commitEffects เท่านั้น)
   //   ข้อยกเว้นเดียวคือ handoff ที่เรียก changeMode ผ่าน triggerHandoff พร้อม afterCommit
@@ -626,9 +629,9 @@ export async function routeBotMessage(
     return { replies: result.replies, state: result.state };
   }
 
-  const engineV2 = await getChatSetting('bot_engine_v2');
+  const engineV2 = await getChatSetting('bot_engine_v2', db, settingsScope);
   if (engineV2) {
-    const intentResult = await matchIntent(text);
+    const intentResult = await matchIntent(text, db);
     if (intentResult) {
       return { replies: intentResult.responses };
     }
@@ -636,13 +639,13 @@ export async function routeBotMessage(
 
   const faqResult = await matchFaq(db, text);
   if (faqResult) {
-    return { replies: await parseResponseText(faqResult.answer) };
+    return { replies: await parseResponseText(faqResult.answer, db) };
   }
 
-  if (await isHandoffRequest(text)) {
+  if (await isHandoffRequest(text, db, settingsScope)) {
     // § นอกเวลาทำการไม่ย้ายเข้า waiting_handoff — ไม่งั้นบอทจะเงียบทั้งคืน (แม้ผู้ใช้พิมพ์
     // "ติดตาม …") จนเจ้าหน้าที่เข้างาน บอกตรง ๆ ว่านอกเวลาแล้วให้ใช้บริการอัตโนมัติไปก่อน
-    const hours = await getChatSetting('business_hours');
+    const hours = await getChatSetting('business_hours', db, settingsScope);
     if (!isWithinBusinessHours(hours, now)) {
       return { replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
     }
@@ -681,6 +684,7 @@ async function handleFollowEvent(
   conversationId: string,
   transport: LineTransport,
   prepared?: PreparedExternalEffects,
+  settingsScope?: ChatSettingsScope,
 ): Promise<LineOutgoingMessage[]> {
   // § บันทึก friend event ก่อน (best-effort) เพื่อให้ {follow_count} รวมครั้งนี้ — พังห้ามล้ม welcome
   await recordFriendEvent(db, lineUserPk, 'follow', event.webhookEventId).catch(() => false);
@@ -689,7 +693,7 @@ async function handleFollowEvent(
   const profile = prepared
     ? prepared.profile ?? null
     : await transport.getProfile(event.source.userId).catch(() => null);
-  const replies = await getWelcomeMessages({ displayName: profile?.displayName ?? null, followCount });
+  const replies = await getWelcomeMessages({ displayName: profile?.displayName ?? null, followCount }, db, settingsScope);
 
   await persistBotReplies(db, conversationId, replies.slice(0, 1));
 
