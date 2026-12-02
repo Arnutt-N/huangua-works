@@ -2,12 +2,12 @@ import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '@/lib/db';
 import type { LineOutgoingMessage } from '../types';
 import { handoffNotifyFlex } from '../messages/flex';
-import { getChatSetting } from '../settings';
+import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { changeMode } from '../conversation';
 import { runNow, type AfterCommit } from '../webhook-events';
 
-export async function isHandoffRequest(text: string): Promise<boolean> {
-  const keywords = await getChatSetting('handoff_keywords');
+export async function isHandoffRequest(text: string, context?: DbOrTx, scope?: ChatSettingsScope): Promise<boolean> {
+  const keywords = await getChatSetting('handoff_keywords', context, scope);
   const normalized = text.toLowerCase().trim();
   return keywords.some((kw) => normalized.includes(kw.toLowerCase()));
 }

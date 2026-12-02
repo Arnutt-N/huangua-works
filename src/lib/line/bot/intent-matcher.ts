@@ -1,5 +1,5 @@
 import { eq, and } from 'drizzle-orm';
-import { getDb } from '@/lib/db';
+import { getDb, type DbOrTx } from '@/lib/db';
 import { chatIntents, chatIntentKeywords, chatIntentResponses } from '@/lib/db/schema';
 import type { LineOutgoingMessage } from '../types';
 import { resolveReplyObject } from './reply-object-store';
@@ -50,8 +50,8 @@ interface KeywordRow {
   intentName: string;
 }
 
-async function loadActiveKeywords(): Promise<KeywordRow[]> {
-  const db = await getDb();
+async function loadActiveKeywords(context?: DbOrTx): Promise<KeywordRow[]> {
+  const db = context ?? await getDb();
   return db
     .select({
       keyword: chatIntentKeywords.keyword,
@@ -85,11 +85,11 @@ const MATCH_PRIORITY: Record<string, number> = {
   regex: 3,
 };
 
-export async function matchIntent(text: string): Promise<IntentMatch | null> {
+export async function matchIntent(text: string, context?: DbOrTx): Promise<IntentMatch | null> {
   const normalized = text.trim().toLowerCase();
   if (!normalized) return null;
 
-  const keywords = await keywordCache.get();
+  const keywords = context ? await loadActiveKeywords(context) : await keywordCache.get();
 
   let bestIntentId: string | null = null;
   let bestIntentName = '';
@@ -128,14 +128,14 @@ export async function matchIntent(text: string): Promise<IntentMatch | null> {
 
   if (!bestIntentId) return null;
 
-  const responses = await resolveIntentResponses(bestIntentId);
+  const responses = await resolveIntentResponses(bestIntentId, context);
   if (responses.length === 0) return null;
 
   return { intentId: bestIntentId, intentName: bestIntentName, responses };
 }
 
-async function resolveIntentResponses(intentId: string): Promise<LineOutgoingMessage[]> {
-  const db = await getDb();
+async function resolveIntentResponses(intentId: string, context?: DbOrTx): Promise<LineOutgoingMessage[]> {
+  const db = context ?? await getDb();
   const rows = await db
     .select({
       replyType: chatIntentResponses.replyType,
@@ -152,7 +152,7 @@ async function resolveIntentResponses(intentId: string): Promise<LineOutgoingMes
     if (row.replyType === 'text' && row.textContent) {
       messages.push({ type: 'text', text: row.textContent });
     } else if (row.replyType === 'reply_object' && row.replyObjectId) {
-      const msg = await resolveReplyObject(row.replyObjectId);
+      const msg = await resolveReplyObject(row.replyObjectId, context);
       if (msg) messages.push(msg);
     }
   }
