@@ -395,36 +395,36 @@ async function deliverPreparedBatches(
           if (raw === undefined) unresolved.push(batch.recipientHashes[i]!);
           else rawIds.push(raw);
         });
+        // § ผู้รับที่ resolve ได้ต้องตรงกับ hash ณ ตำแหน่งที่ตรึงไว้ทุกครั้ง รวมถึงการส่งครั้งแรก
+        const membershipChanged = batch.recipientIds.some((pk, i) => {
+          const raw = rawByPk.get(pk);
+          return raw !== undefined && recipientHash(raw) !== batch.recipientHashes[i];
+        });
+        // § รุ่นเก่าอาจบันทึก 0 ไว้ก่อนส่ง แต่ LINE ไม่รับชุดว่าง จึงยังไม่มีคำขอของชุดนั้นให้ส่งซ้ำ
+        const priorRequestCount = batch.resolvedCount === 0 ? null : batch.resolvedCount;
+        // § หากเคยส่งชุดย่อย จะยืนยันสมาชิกของคำขอเดิมไม่ได้จากจำนวนเพียงอย่างเดียว
+        const retryMembershipChanged = priorRequestCount !== null
+          && (unresolved.length > 0 || rawIds.length !== priorRequestCount);
         if (rawIds.length === 0) {
           // § ไม่มีผู้รับที่ resolve ได้ — multicast(to: []) ได้ 400 และไม่มีใครได้ข้อความ
           result = { ok: false, error: new BroadcastSendError(new Error(UNRESOLVED_AT_SEND_ERROR), 0) };
+        } else if (membershipChanged || retryMembershipChanged) {
+          result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
         } else {
           // § บันทึกจำนวนในคำขอที่กำลังจะส่งก่อนยิง (เฉพาะครั้งแรก) — ถ้า LINE รับแต่ตอบกลับไม่ถึง
           //   รอบ retry ที่ได้ 409 ต้องใช้จำนวนของคำขอแรก ไม่ใช่ขนาดรายชื่อรอบใหม่
-          if (batch.resolvedCount === null) {
+          if (priorRequestCount === null) {
             const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
               tx.update(chatBroadcastBatches).set({ resolvedCount: rawIds.length, updatedAt: new Date() })
                 .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')))));
             if (!recorded.owned) return { kind: 'skipped-not-claimable' };
           }
-          // § LINE retry key ผูกกับ payload เดิม — replay ที่รายชื่อต่างจากคำขอแรกจะไม่ถูก dedup
-          //   และผู้รับที่ถูกเพิกถอนแล้วอาจได้ข้อความซ้ำ ชุดผู้รับถูกตรึงไว้ตั้งแต่เตรียม จึงต้อง resolve
-          //   ได้เป็นชุดเดิมเป๊ะ ไม่เช่นนั้นปิดชุดเป็น failed แทนส่งชุดที่ต่างจาก key
-          //   § เทียบ hash ของ raw id ไม่ใช่จำนวน — สลับผู้รับจำนวนเท่ากันต้องถูกจับด้วย
-          const resolvedHashes = rawIds.map(recipientHash).sort();
-          const pinnedHashes = [...batch.recipientHashes].sort();
-          const membershipChanged = resolvedHashes.length !== pinnedHashes.length
-            || resolvedHashes.some((h, i) => h !== pinnedHashes[i]);
-          if (batch.resolvedCount !== null && membershipChanged) {
-            result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
-          } else {
-            const send = await sendWithRetry(batch.retryKey, (key) => sendAsOwner(() => multicast(rawIds, messages, key)), batch.attempts);
-            // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
-            const firstRequestCount = batch.resolvedCount ?? rawIds.length;
-            const sentCount = send.replayed ? firstRequestCount : rawIds.length;
-            const explainable = !send.replayed || rawIds.length === firstRequestCount;
-            result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
-          }
+          const send = await sendWithRetry(batch.retryKey, (key) => sendAsOwner(() => multicast(rawIds, messages, key)), batch.attempts);
+          // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
+          const firstRequestCount = priorRequestCount ?? rawIds.length;
+          const sentCount = send.replayed ? firstRequestCount : rawIds.length;
+          const explainable = !send.replayed || rawIds.length === firstRequestCount;
+          result = { ok: true, send, sentCount, unresolved: explainable ? unresolved : [] };
         }
       }
     } catch (err) {

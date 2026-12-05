@@ -199,7 +199,7 @@ export interface ProcessWebhookResult {
   retried: number;
   failed: number;
   deferred: number;
-  /** § token ใช้ไม่ได้ (400/401/403) — reply ไม่ถึงผู้ใช้ ห้ามนับรวม done */
+  /** คำตอบที่ส่งไม่ได้ถาวร เช่น ไม่มี reply token หรือ LINE ปฏิเสธ */
   expired: number;
   /** § เสีย lease ก่อนได้ทำงาน — แยกจาก deferred เพราะงานยังไม่ถูกใครทำ */
   lostOwnership: number;
@@ -305,17 +305,9 @@ async function processOne(
     return { kind: 'done' };
   }
   if (row.replyState === 'expired') {
-    // § token หมดอายุ/ใช้ไปแล้ว — terminal ทันที ไม่ยิง transport และไม่ให้ cron รี retry
-    if (!await expireReply(row.id, owner)) return { kind: 'lost-ownership' };
-    return { kind: 'done' };
+    return { kind: await expireReply(row.id, owner) ? 'expired' : 'lost-ownership' };
   }
   if (row.pendingReplies && row.pendingReplies.length > 0) {
-    if (!row.replyToken) {
-      if (!await expireReply(row.id, owner)) return { kind: 'lost-ownership' };
-      return { kind: 'done' };
-    }
-    // § recovery path: pendingReplies คือชุดที่เก็บไว้ในแถวจริง (ต่างจาก path หลัง commit)
-    //   — lease ต่ออายุไปแล้วตอนต้น processOne ไม่มี I/O ระหว่างนั้นจึงไม่ต้อง renew ซ้ำ
     return { kind: await dispatchReply(row, transport, owner, row.pendingReplies) };
   }
 
@@ -324,7 +316,7 @@ async function processOne(
   const prepared = await prepareExternalEffects(restored, transport);
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
-  let replies: LineOutgoingMessage[] = [];
+  let committedReplies: LineOutgoingMessage[] = [];
   // § เก็บ side effect (SSE) ไว้จน transaction commit — rollback แล้วต้องไม่มี event หลุดออกไป
   const postCommit: (() => void)[] = [];
   const afterCommit: AfterCommit = (fn) => postCommit.push(fn);
@@ -334,7 +326,7 @@ async function processOne(
         const out = await runEventEffects(tx, restored, transport, prepared, afterCommit);
         return { replies: out };
       });
-      replies = outcome?.replies ?? [];
+      committedReplies = outcome?.replies ?? [];
     });
   } catch (error) {
     // § commitEffects ยืนยันแล้วว่าไม่มี terminal write — เสีย lease หรือ barrier ถือเป็น deferred
@@ -351,20 +343,16 @@ async function processOne(
   }
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
-  if (replies.length > 0 && row.replyToken) {
-    // § ส่ง replies ของ commit นี้ — `row` เป็น snapshot ตอน claim ที่ pendingReplies ยังเป็น null เสมอ
-    //   ส่งจาก row จะได้ payload ว่างและเผา reply token ทิ้ง (ผู้ใช้ไม่ได้คำตอบเลย)
-    return { kind: await dispatchReply(row, transport, owner, replies) };
+  if (committedReplies.length > 0) {
+    return { kind: await dispatchReply(row, transport, owner, committedReplies) };
   }
-  // § ไม่มี replies หรือไม่มี token (unfollow) → ปิดงานโดยไม่ยิง transport
-  if (!await markDone(row.id, owner, replies.length > 0 ? 'expired' : 'none')) return { kind: 'lost-ownership' };
-  return { kind: 'done' };
+  return { kind: await markDone(row.id, owner, 'none') ? 'done' : 'lost-ownership' };
 }
 
 /**
  * § ส่ง reply แล้วปิด event — แยก HTTP error ที่ token ใช้ไม่ได้ออกจาก error ชั่วคราว
  *   เดิม error ทุกชนิดถูกส่ง markFailed เหมือนกัน ทำให้ 400/401 (token หมดอายุ) ถูก retry
- *   ซ้ำจนหมด attempts แล้วค่อย expire — เกินจำนวนที่ LINE อนุญาตและไม่จบงาน
+ *   ซ้ำจน LINE ปฏิเสธ (reply token ใช้ได้ครั้งเดียวต่อ webhook event — LINE messaging-api reference)
  * § คืน 'expired' ไม่ใช่ 'done' — token ที่ใช้ไม่ได้คือ reply ที่ผู้ใช้ไม่ได้รับ ต้องเห็นในผลรวม
  *   (เดิม 401 ทั้งระบบถูกรายงาน done 1 failed 0) และต้อง log ให้เห็นว่า LINE ปฏิเสธ
  * คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
@@ -375,8 +363,9 @@ async function dispatchReply(
   owner: string,
   messages: LineOutgoingMessage[],
 ): Promise<ProcessOneOutcome['kind']> {
+  if (!row.replyToken) return await expireReply(row.id, owner) ? 'expired' : 'lost-ownership';
   try {
-    await transport.reply(row.replyToken!, messages.slice(0, 5));
+    await transport.reply(row.replyToken, messages.slice(0, 5));
   } catch (error) {
     if (isPermanentReplyError(error)) {
       console.error('[line-webhook] reply token unusable', {

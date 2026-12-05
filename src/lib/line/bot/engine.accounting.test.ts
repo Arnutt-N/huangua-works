@@ -92,6 +92,19 @@ describe('processWebhookEvents · การนับผล', () => {
     expect(outcome.lostOwnership).toBe(1);
   });
 
+  it.each([
+    { replyState: 'expired', pendingReplies: null },
+    { replyState: 'pending', pendingReplies: [{ type: 'text', text: 'ข้อความค้างส่ง' }] },
+  ])('กู้คำตอบที่ส่งไม่ได้ ($replyState) แล้วนับเป็น expired', async (fields) => {
+    state.claimed = [row({ ...fields, effectsCommittedAt: new Date(), replyToken: null })];
+    const reply = vi.fn();
+
+    const outcome = await processWebhookEvents(1, { reply } as never);
+
+    expect(outcome).toMatchObject({ done: 0, expired: 1, retried: 0 });
+    expect(reply).not.toHaveBeenCalled();
+  });
+
   it('reply token ใช้ไม่ได้ (401) → expired ไม่ใช่ done และไม่ retry', async () => {
     // § เดิม 401 จาก LINE ถูกนับ done (failed 0) ทั้งที่ผู้ใช้ไม่ได้รับข้อความ
     state.claimed = [row({ id: 'e4', pendingReplies: [{ type: 'text', text: 'x' }] })];
