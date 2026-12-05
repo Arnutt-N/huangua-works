@@ -23,6 +23,7 @@ import { COPY } from '@/lib/copy';
 import { isWithinBusinessHours, outsideBusinessHoursText } from '../business-hours';
 import { getFollowCount, recordFriendEvent } from '../friend-events';
 import {
+  CLAIM_LEASE_MS,
   claimNextWebhookEvent,
   commitEffects,
   expireReply,
@@ -201,6 +202,10 @@ export interface ProcessWebhookResult {
   deferred: number;
   /** คำตอบที่ส่งไม่ได้ถาวร เช่น ไม่มี reply token หรือ LINE ปฏิเสธ */
   expired: number;
+  /** § LINE ปฏิเสธเพราะสิทธิ์/การตั้งค่าบริการ (401/403) — แยกจาก token หมดอายุ ให้ผู้ดูแลเห็นสาเหตุจริง */
+  replyAuthFailed: number;
+  /** § LINE รับ reply แล้วแต่บันทึกผลไม่สำเร็จ และ token ถูกใช้ไปแล้ว — ผลของคำตอบแรกไม่ทราบแน่ชัด */
+  replyAmbiguous: number;
   /** § เสีย lease ก่อนได้ทำงาน — แยกจาก deferred เพราะงานยังไม่ถูกใครทำ */
   lostOwnership: number;
 }
@@ -209,13 +214,24 @@ export interface ProcessWebhookResult {
  * § recovery + inline processing ทางเดียว: ตาม timestamp แล้ว id เสมอ หนึ่ง try/catch ต่อ event
  * ก่อน commit ถ้าพัง → pending row ยังอยู่ (retry ไม่ duplicate inbound)
  * หลัง commit ถ้าพัง → pendingReplies ยังอยู่ (retry ส่ง reply โดยไม่ทำ effects ซ้ำ)
+ * § F7: drain ใน HTTP request ต้องไม่ยืมเวลาเกิน lease — เริ่ม claim รอบใหม่ได้เฉพาะเมื่อ
+ *   เวลาที่เหลือของเพดาน drain (ไม่เกิน CLAIM_LEASE_MS ซึ่งเป็นอายุ lease ของแถวที่ claim ใหม่)
+ *   ยังพอสำหรับประมวลผลอย่างน้อยหนึ่งแถว (ESTIMATED_ROW_MS) — แถวท้ายชุดจะได้ไม่ถูก claim
+ *   พร้อม lease ที่ใกล้หมดก่อนเริ่มงาน
+ *   budgetMs = เพดานเวลาทั้งหมดของ drain นี้ (route กำหนดตามเวลาที่ request มี); undefined = ใช้ CLAIM_LEASE_MS
  */
 export async function processWebhookEvents(
   limit = 20,
   transport: LineTransport = httpLineTransport,
+  budgetMs?: number,
 ): Promise<ProcessWebhookResult> {
-  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, expired: 0, lostOwnership: 0 };
-  let claimed = await claimNextWebhookEvent(limit);
+  const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, expired: 0, replyAuthFailed: 0, replyAmbiguous: 0, lostOwnership: 0 };
+  const drainCap = budgetMs !== undefined ? Math.min(budgetMs, CLAIM_LEASE_MS) : CLAIM_LEASE_MS;
+  const drainDeadline = Date.now() + drainCap;
+  // § เพดานต่อแถวสำหรับเทียบ headroom — ค่าคงที่ ไม่ใช่สถิติ เพื่อให้เทสต์กำหนดเวลาได้
+  const ESTIMATED_ROW_MS = 5_000;
+  const hasHeadroomForRow = () => drainDeadline - Date.now() >= ESTIMATED_ROW_MS;
+  let claimed = hasHeadroomForRow() ? await claimNextWebhookEvent(limit) : [];
   // § ดึงรอบถัดไปหลังทุก claim — webhook เดียวอาจมี event หลายตัวของผู้ใช้เดิม
   //   predecessor filter กัน event ที่สองไว้ ถ้าหยุดที่ snapshot แรกจะรอ cron 5 นาที
   //   เกินช่วง reply token 1 นาทีของ LINE (ข้อ 5) — วนจนหมดงานหรือถึงเพดาน
@@ -257,11 +273,15 @@ export async function processWebhookEvents(
     if (outcome.kind === 'done') result.done++;
     else if (outcome.kind === 'lost-ownership') result.lostOwnership++;
     else if (outcome.kind === 'expired') result.expired++;
+    else if (outcome.kind === 'reply-auth-failed') result.replyAuthFailed++;
+    else if (outcome.kind === 'reply-ambiguous') result.replyAmbiguous++;
     else result.deferred++;
     }
     // § ตรวจเพดานก่อน claim รอบถัดไป — เดิม claim ท้ายลูปแม้ครบเพดาน ทำให้ event ที่ 6
     //   ถูก claim เป็น processing แล้วไม่มีการประมวลผล (ข้อ 3) รอ lease 60 วินาทีก่อนกลับเข้าคิว
     if (rounds >= MAX_CLAIM_ROUNDS) break;
+    // § F7: หมด headroom แล้วหยุด — cron/ping รอบถัดไปรับงานต่อ ไม่ทิ้งแถวที่ claim แล้วไม่ได้ทำ
+    if (!hasHeadroomForRow()) break;
     claimed = await claimNextWebhookEvent(limit);
   }
   return result;
@@ -287,7 +307,9 @@ export async function releaseLease(id: string, owner: string, claimedAttempts?: 
   return rows.length > 0;
 }
 
-type ProcessOneOutcome = { kind: 'done' | 'deferred' | 'lost-ownership' | 'expired' };
+type ProcessOneOutcome = {
+  kind: 'done' | 'deferred' | 'lost-ownership' | 'expired' | 'reply-auth-failed' | 'reply-ambiguous';
+};
 
 async function processOne(
   row: WebhookEventRow,
@@ -355,6 +377,9 @@ async function processOne(
  *   ซ้ำจน LINE ปฏิเสธ (reply token ใช้ได้ครั้งเดียวต่อ webhook event — LINE messaging-api reference)
  * § คืน 'expired' ไม่ใช่ 'done' — token ที่ใช้ไม่ได้คือ reply ที่ผู้ใช้ไม่ได้รับ ต้องเห็นในผลรวม
  *   (เดิม 401 ทั้งระบบถูกรายงาน done 1 failed 0) และต้อง log ให้เห็นว่า LINE ปฏิเสธ
+ * § F5: แยกสาเหตุให้ผู้ดูแล — 401/403 = สิทธิ์/การตั้งค่าบริการ (reply-auth-failed)
+ *   400 ที่ token นี้เคยถูกส่งไปแล้วแต่ checkpoint ล้ม = ผลไม่แน่ชัด (reply-ambiguous) ไม่ใช่ token หมดอายุ
+ *   ทั้งสองกรณียังปิดเป็น terminal ด้วย expireReply และห้ามส่งข้อความซ้ำผ่านช่องทางอื่น (push)
  * คืน lost-ownership เมื่อ terminal write แพ้การเช็ค owner
  */
 async function dispatchReply(
@@ -367,24 +392,28 @@ async function dispatchReply(
   try {
     await transport.reply(row.replyToken, messages.slice(0, 5));
   } catch (error) {
-    if (isPermanentReplyError(error)) {
-      console.error('[line-webhook] reply token unusable', {
-        id: row.id,
-        status: error instanceof LineApiError ? error.status : 'unknown',
-      });
+    const status = error instanceof LineApiError ? error.status : undefined;
+    if (status === 401 || status === 403) {
+      // § error ระดับบริการ ไม่ใช่ token หมดอายุ — ต้องเห็นใน log/ผลรวมแยกจาก expired
+      console.error('[line-webhook] reply rejected: channel auth/permission', { id: row.id, status });
+      return await expireReply(row.id, owner) ? 'reply-auth-failed' : 'lost-ownership';
+    }
+    if (status === 400 && row.attempts > 1) {
+      // § attempts > 1 = เคย claim มาก่อน: คำขอแรกอาจถูก LINE รับไปแล้วแต่ checkpoint (markDone) ล้ม
+      //   token ใช้ได้ครั้งเดียว จึงแยกจาก token หมดอายุไม่ได้ — รายงานว่าผลไม่แน่ชัด ห้ามส่งซ้ำ
+      console.error('[line-webhook] reply token already used after an unrecorded first send — outcome ambiguous', { id: row.id, attempts: row.attempts });
+      return await expireReply(row.id, owner) ? 'reply-ambiguous' : 'lost-ownership';
+    }
+    if (status === 400) {
+      console.error('[line-webhook] reply token unusable', { id: row.id, status });
       return await expireReply(row.id, owner) ? 'expired' : 'lost-ownership';
     }
     throw error;
   }
+  // § F5: markDone อาจล้มหลัง LINE รับ reply แล้ว — token ถูกใช้ไปแล้ว การ retry รอบหน้าจะได้ 400
+  //   ซึ่ง dispatchReply แยกเป็น reply-ambiguous; ห้าม fallback ไป push ซ้ำผ่านช่องทางอื่น
   if (!await renewLease(row.id, owner)) return 'lost-ownership';
   return await markDone(row.id, owner, 'pending') ? 'done' : 'lost-ownership';
-}
-
-/** § LINE ปฏิเสธถาวร — token ไม่มีอยู่แล้ว/หมดอายุ (400/401/403) ไม่มีอะไรให้ลองใหม่ */
-function isPermanentReplyError(error: unknown): boolean {
-  const status = error instanceof LineApiError ? error.status : undefined;
-  if (status === undefined) return false;
-  return status === 400 || status === 401 || status === 403;
 }
 
 const PROFILE_RETRY_MS = 24 * 60 * 60 * 1000; // ลองดึงโปรไฟล์ที่พลาดซ้ำได้วันละครั้ง

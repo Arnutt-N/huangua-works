@@ -167,7 +167,8 @@ describe('POST /api/line/webhook · rate limit', () => {
     expect(await res.json()).toMatchObject({ ok: true, ignored: unsupported.length });
     expect(mockEnqueue).toHaveBeenCalledTimes(1);
     expect(mockEnqueue).toHaveBeenCalledWith(supported);
-    expect(mockProcess).toHaveBeenCalledWith(1);
+    // § F7: drain ใน request ถูกจำกัดด้วย budget (arg 3) ไม่ drain จนหมดคิว
+    expect(mockProcess).toHaveBeenCalledWith(1, undefined, expect.any(Number));
     // § counter ต้อง bounded: ไม่ log payload (ข้อความร้องเรียน/PII)
     expect(JSON.stringify(mockWarn.mock.calls)).not.toContain('U123');
   });
@@ -251,6 +252,6 @@ describe('POST /api/line/webhook · enqueue', () => {
 
     expect(res.status).toBe(200);
     expect(mockEnqueue).toHaveBeenCalledTimes(2);
-    expect(mockProcess).toHaveBeenCalledWith(2);
+    expect(mockProcess).toHaveBeenCalledWith(2, undefined, expect.any(Number));
   });
 });

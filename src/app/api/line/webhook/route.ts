@@ -13,6 +13,11 @@ export const runtime = 'nodejs';
 // จึงต้องตัดก่อนที่ request ไม่มีลายเซ็นจะบังคับให้โปรเซสถือ body ใหญ่ได้
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 
+// § F7 — เพดานเวลาของ inline drain ใน HTTP request (มิลลิวินาที) กันเวลาตอบกลับบวมด้วยงานคิว
+//   LINE ให้เวลาตอบ webhook ราว 1 นาที; เผื่อเวลาตอบกลับ/เขียน response ครึ่งทาง
+//   งานที่เหลือเกินเพดานปล่อยให้ cron ping (ทุก 5 นาที) ทำต่อ — ลำดับต่อผู้ใช้ยังถูกคงด้วย predecessor filter
+export const WEBHOOK_INLINE_DRAIN_BUDGET_MS = 30_000;
+
 function tooLarge(): NextResponse {
   return NextResponse.json({ message: 'Request body too large' }, { status: 413 });
 }
@@ -133,6 +138,8 @@ export async function POST(request: Request) {
   }
 
   // § inline processing ตาม timestamp แล้ว id (processWebhookEvents จัดลำดับให้)
-  const outcome = supported.length > 0 ? await processWebhookEvents(supported.length) : null;
+  // § F7 — จำกัดด้วยเวลาที่ request นี้มี ไม่ใช่ drain จนหมดคิว: เกินเพดานแล้วหยุด claim รอบใหม่
+  //   งานที่เหลือยัง pending ให้ cron ping หยิบต่อ
+  const outcome = supported.length > 0 ? await processWebhookEvents(supported.length, undefined, WEBHOOK_INLINE_DRAIN_BUDGET_MS) : null;
   return NextResponse.json({ ok: true, ignored: ignoredCount, ...outcome });
 }
