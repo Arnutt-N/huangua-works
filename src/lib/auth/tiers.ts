@@ -113,6 +113,31 @@ export async function getTierRoles(key: TierKey): Promise<UserRole[]> {
   return (await tierCache.get())[key];
 }
 
+/**
+ * § F11 จุดคอขวดเดียว whitelist → policy ที่ resolve แล้ว (tier matrix จาก DB)
+ *
+ * require-staff.resolveAllowedRoles และ cases/operations.checkPermission เรียกตัวนี้ —
+ * ชั้นตรวจสิทธิ์ (server action) กับชั้น mutation ต้องตอบชุดบทบาทเดียวกัน ไม่งั้น
+ * role ที่แอดมินเพิ่มเข้า tier (เช่น officer → case_supervisor) ผ่านด่านแรกแต่โดน
+ * ค่าคงที่ที่ compile ไว้ปฏิเสธภายหลัง
+ *
+ * fail-closed เดิม: อ่าน matrix ไม่ได้ = ไม่รู้ว่า override แคบแค่ไหน — เหลือ superadmin
+ * (อยู่ทุก tier ตาม #111) ระบบจึงไม่ล็อกทั้งหมด
+ */
+export async function resolveTierRoles(
+  allowedRoles?: readonly UserRole[],
+): Promise<readonly UserRole[] | undefined> {
+  if (!allowedRoles) return undefined;
+  const key = tierKeyForRoles(allowedRoles);
+  if (!key) return allowedRoles;
+  try {
+    return await getTierRoles(key);
+  } catch (err) {
+    console.error(`[auth] tier matrix unreadable (${key}), fail-closed to superadmin only`, err);
+    return SUPERADMIN_ONLY;
+  }
+}
+
 /** ล้าง cache process นี้ทันที — เรียกหลังเขียนทุกครั้ง (กฎเดียวกับ settings) */
 export function refreshTierCache(): void {
   tierCache.invalidate();

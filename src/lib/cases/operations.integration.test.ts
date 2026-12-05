@@ -181,14 +181,14 @@ describe('applyCaseUpdate — permissions', () => {
     expect((await getTimeline(id))[0]?.updateType).toBe('metadata_change');
   });
 
-  test('checkPermission matrix: only department is supervisor-gated', () => {
-    expect(checkPermission('officer', { kind: 'status', newStatus: 'received', isPublic: true }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'assignment', officerId: null }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'priority', priority: 'urgent' }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'comment', comment: 'x', isPublic: false }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'department', departmentId: null }).ok).toBe(false);
+  test('checkPermission matrix: only department is supervisor-gated', async () => {
+    expect((await checkPermission('officer', { kind: 'status', newStatus: 'received', isPublic: true })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'assignment', officerId: null })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'priority', priority: 'urgent' })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'comment', comment: 'x', isPublic: false })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'department', departmentId: null })).ok).toBe(false);
     for (const role of ['chief', 'head', 'superadmin']) {
-      expect(checkPermission(role, { kind: 'department', departmentId: null }).ok).toBe(true);
+      expect((await checkPermission(role, { kind: 'department', departmentId: null })).ok).toBe(true);
     }
   });
 });

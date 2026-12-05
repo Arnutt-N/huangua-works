@@ -120,8 +120,17 @@ export async function createCaseInTx(db: DbOrTx, input: CaseIntakeInput): Promis
   const category = await firstOrUndefined(
     db.select().from(categories).where(eq(categories.id, input.categoryId)).limit(1)
   );
-  if (!category) {
-    return { ok: false, error: 'หมวดหมู่ไม่ถูกต้อง', errorCode: 'invalid_category' };
+  // § F6: หมวดที่ปิดแล้วไม่รับเรื่อง — รายการสาธารณะและตัวเลือก LINE กรองเฉพาะเปิด
+  //   แต่ทางรับเรื่องนี้ค้นด้วย ID เดิม (ฟอร์มเว็บที่ค้าง / state บอทที่ค้าง) จึงต้องปิดด่าน
+  //   รวมทุกช่องทาง (web / line / liff) ที่ใช้ createCaseInTx ร่วมกัน
+  if (!category || !category.isActive) {
+    return {
+      ok: false,
+      error: category
+        ? 'หมวดหมู่นี้ปิดรับเรื่องแล้ว กรุณาเลือกหมวดใหม่'
+        : 'หมวดหมู่ไม่ถูกต้อง',
+      errorCode: 'invalid_category',
+    };
   }
 
   // § dedup key: เว็บใช้ CID, ช่องทาง LINE ใช้ lineUserId (prefix 'line:' กันชนกับ
