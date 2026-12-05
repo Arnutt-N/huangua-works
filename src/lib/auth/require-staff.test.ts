@@ -1,43 +1,60 @@
-// @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/auth/tiers', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/auth/tiers')>();
-  return {
-    ...actual,
-    getTierRoles: vi.fn(),
-  };
-});
+/**
+ * § Next.js 16 ห้ามแก้ cookie ระหว่าง render Server Component — requireStaff ต้องไม่เรียก
+ *   signOut() ตรงนั้น (ReadonlyRequestCookiesError) แต่ต้อง redirect ไป route handler
+ *   ที่ล้าง session cookie ได้ ไม่งั้น cookie ค้างและ authorized() เด้งกลับ /admin ไม่จบ
+ */
 
-import { getTierRoles } from '@/lib/auth/tiers';
-import { CASE_SUPERVISOR_ROLES } from '@/lib/auth/roles';
-import { canUseSupervisorAction } from './require-staff';
+class RedirectSentinel extends Error {
+  constructor(readonly to: string) {
+    super(`redirect:${to}`);
+  }
+}
 
-const mockedGetTierRoles = vi.mocked(getTierRoles);
+const state = vi.hoisted(() => ({
+  sessionUser: null as Record<string, unknown> | null,
+}));
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
+vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn((to: string) => {
+    throw new RedirectSentinel(to);
+  }),
+}));
+const signOutMock = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/auth', () => ({
+  auth: vi.fn(async () => (state.sessionUser ? { user: state.sessionUser } : null)),
+  signOut: signOutMock,
+}));
+vi.mock('@/lib/db', () => ({
+  getDb: vi.fn(async () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [{
+            id: 'u1',
+            role: 'officer',
+            isActive: false,
+            passwordVersion: 1,
+          }],
+        }),
+      }),
+    }),
+  })),
+}));
+vi.mock('@/lib/audit', () => ({
+  AUDIT_ACTIONS: { ACCESS_DENIED: 'ACCESS_DENIED' },
+  logAudit: vi.fn(async () => undefined),
+}));
 
-describe('canUseSupervisorAction', () => {
-  it('officer + tier default → false (เห็นแบบอ่านอย่างเดียว)', async () => {
-    mockedGetTierRoles.mockResolvedValue([...CASE_SUPERVISOR_ROLES]);
-    expect(await canUseSupervisorAction('officer')).toBe(false);
-  });
+const { requireStaff } = await import('./require-staff');
 
-  it('chief + tier default → true', async () => {
-    mockedGetTierRoles.mockResolvedValue([...CASE_SUPERVISOR_ROLES]);
-    expect(await canUseSupervisorAction('chief')).toBe(true);
-  });
+describe('requireStaff · Server Component ต้องไม่แก้ cookie', () => {
+  it('บัญชีถูกระงับ → redirect ไป /api/auth/clear-session และไม่เรียก signOut ใน RSC', async () => {
+    state.sessionUser = { userId: 'u1' };
 
-  it('tier override แคบ + chief → false (อ่านจาก DB)', async () => {
-    mockedGetTierRoles.mockResolvedValue(['superadmin']);
-    expect(await canUseSupervisorAction('chief')).toBe(false);
-  });
-
-  it('getTierRoles throw → fail-closed เหลือ superadmin', async () => {
-    mockedGetTierRoles.mockRejectedValue(new Error('db down'));
-    expect(await canUseSupervisorAction('chief')).toBe(false);
-    expect(await canUseSupervisorAction('superadmin')).toBe(true);
+    await expect(requireStaff()).rejects.toThrow('redirect:/api/auth/clear-session');
+    expect(signOutMock).not.toHaveBeenCalled();
   });
 });

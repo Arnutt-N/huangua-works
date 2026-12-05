@@ -16,6 +16,8 @@ export function useNoteAutosave(conversationId: string | null, initialNote: stri
   const lastSavedRef = useRef(initialNote ?? '');
   const noteRef = useRef(note);
   const saveStateRef = useRef(saveState);
+  // § ห้องปัจจุบันแบบสด — save() ที่ค้างจากห้องเก่าต้องเห็นว่าห้องเปลี่ยนแล้ว ไม่ทับ state ของห้องใหม่
+  const conversationIdRef = useRef(conversationId);
 
   // mirror state ล่าสุดไว้ใน ref — ต้องประกาศก่อน effect อื่นเพื่อให้อ่านค่าสดใน pass เดียวกัน
   useEffect(() => {
@@ -25,6 +27,7 @@ export function useNoteAutosave(conversationId: string | null, initialNote: stri
 
   // เปลี่ยนห้อง → reset เป็นโน้ตของห้องใหม่ ไม่ autosave ข้ามห้อง
   useEffect(() => {
+    conversationIdRef.current = conversationId;
     if (timerRef.current) clearTimeout(timerRef.current);
     /* eslint-disable react-hooks/set-state-in-effect -- sync โน้ตจาก prop เมื่อเปลี่ยนห้อง กัน autosave ข้ามห้อง */
     setNote(initialNote ?? '');
@@ -54,6 +57,8 @@ export function useNoteAutosave(conversationId: string | null, initialNote: stri
     async (id: string, value: string) => {
       setSaveState('saving');
       const result = await patchConversation(id, { adminNote: value === '' ? null : value });
+      // § ผลของห้องเก่าที่มาถึงหลังเปลี่ยนห้องห้ามเขียนทับ lastSavedRef/saveState ของห้องใหม่
+      if (conversationIdRef.current !== id) return;
       if (result.ok) {
         lastSavedRef.current = value;
         setSaveState('saved');

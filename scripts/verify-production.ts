@@ -42,7 +42,7 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 500
   }
 }
 
-async function main() {
+async function runChecks() {
   console.log('============================================================');
   console.log(' ตรวจสอบความพร้อมระบบก่อนขึ้น Production (Ops Pre-Flight)');
   console.log(' อบต.หัวงัว อำเภอยางตลาด จังหวัดกาฬสินธุ์');
@@ -171,7 +171,7 @@ async function main() {
   }
 
   // 7. ตรวจสอบ Cron Endpoints Security Guard
-  console.log('\n[SECTION 7] ตรวจสอบความพร้อมของ Cron Endpoints (7 Jobs)');
+  console.log('\n[SECTION 7] ตรวจสอบความพร้อมของ Cron Endpoints (8 Jobs)');
   const cronSecret = process.env.CRON_SECRET;
   const baseUrl = process.env.AUTH_URL || 'http://localhost:3000';
 
@@ -205,8 +205,15 @@ async function main() {
     console.log('[RESULT] PASSED: ระบบพร้อมสำหรับการ Deploy สู่ Production บน Vercel');
   }
   console.log('============================================================\n');
+}
 
-  await closeDb();
+async function main() {
+  // § closeDb ต้องรันแม้ check กลางทาง throw — ไม่งั้น tsx ค้างเพราะ pool เปิดอยู่
+  try {
+    await runChecks();
+  } finally {
+    await closeDb();
+  }
 }
 
 void main();

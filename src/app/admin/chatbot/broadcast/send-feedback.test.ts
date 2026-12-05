@@ -20,4 +20,10 @@ describe('formatSendBroadcastFeedback', () => {
     const text = formatSendBroadcastFeedback({ ok: true, deferred: true, nextAttemptAt: '2026-12-01T02:30:00.000Z' });
     expect(text).toContain('09:30');
   });
+
+  it('target all ที่นับผู้รับไม่ได้ (0/0/0) → ไม่รายงานว่า "สำเร็จ 0 ราย"', () => {
+    const text = formatSendBroadcastFeedback({ ok: true, totalRecipients: 0, successCount: 0, failedCount: 0 });
+    expect(text).not.toContain('สำเร็จ 0 ราย');
+    expect(text).toContain('ยืนยันจำนวนผู้รับไม่ได้');
+  });
 });

@@ -91,6 +91,17 @@ export function monthOverMonthChange(
 }
 
 /**
+ * § label ของการ์ด MoM — เดิมเมื่อทุกวันครบและเดือนก่อนมี 0 เรื่องจะขึ้น "ข้อมูลไม่ครบ 0 วัน"
+ *   ซึ่งอ่านเหมือนข้อมูลขาดทั้งที่ข้อมูลครบ แยกสาเหตุให้ตรงจริง
+ */
+export function monthOverMonthLabel(summary: TrendWindowSummary): string {
+  if (monthOverMonthChange(summary) !== null) return 'เทียบกับเดือนที่ผ่านมา';
+  const missingDays = Math.max(summary.missingCurrent30Days, summary.missingPrevious30Days);
+  if (missingDays > 0) return `ข้อมูลไม่ครบ ${missingDays} วัน — งดเทียบเดือน`;
+  return 'เดือนก่อนไม่มีเรื่องรับ — งดเทียบเดือน';
+}
+
+/**
  * § รวมยอดช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้า โดยอิง Bangkok date key เป็นขอบเขตปฏิทิน
  *   ไม่ใช่ตัดจากจำนวนแถว (slice) ซึ่งทำให้วันขาดเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
  */
@@ -160,7 +171,7 @@ function pickCounts(value: Record<string, unknown>): SnapshotStatusCounts | null
  * snapshot รุ่นเก่า (ไม่มี statusCounts) คอลัมน์ totalReceived/totalClosed คือยอดสะสมรุ่นเดิม
  * ใช้แยกยอดรายวันกับยอดสะสมไม่ได้ — ต้องไม่ปนกับกราฟรายวัน (ข้อ 6)
  *
- * § ต้องมี dayVersion ปัจจุบันด้วย — เดิมก่อน�-#243 คำนวณขอบวัน Bangkok ผิด (ต่างกัน 14 ชม.)
+ * § ต้องมี dayVersion ปัจจุบันด้วย — เดิมก่อน #243 คำนวณขอบวัน Bangkok ผิด (ต่างกัน 14 ชม.)
  *   แต่เขียน statusCounts เหมือนกัน isDailySnapshot เพียงดูมี statusCounts จึงอ่านค่าผิดเป็น
  *   ข้อมูลรายวันถูก (ข้อ 8) ตรึง version นิยามวันที่ตรงกันเท่านั้นที่ถือเป็นข้อมูลรายวันใช้ได้
  * § version ต้องยกขึ้นเมื่อเปลี่ยนนิยาม metric เอง ไม่ใช่แค่ขอบวัน — v2 นับ closed_at ทุกสถานะ

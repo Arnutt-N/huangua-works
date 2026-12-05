@@ -121,8 +121,48 @@ describe('cron/stats-refresh · มาตรฐานสถานะ', () => {
     expect(statusCountsFromSnapshot(snapshot!.metadata)).not.toBeNull();
   });
 
-  test(' refresh พร้อมกันสองครั้ง → upsert เดียว ไม่ unique violation', async () => {
+  test('แถว v2 ที่ค้าง 20 วันถูกเขียนใหม่เป็น v3 — หลัง bump dayVersion กราฟไม่หายทั้ง 60 วัน', async () => {
+    // § เดิม RECONCILE_DAYS=7 ทำให้แถว v2 นอกช่วง 7 วันถูก isDailySnapshot ปฏิเสธและปิด MoM 52 วัน
     const db = await getDb();
+    const secret = process.env.CRON_SECRET;
+    expect(secret && secret.length >= 16).toBe(true);
+    const today = bangkokDateKey(new Date());
+    const dayKey = shiftBangkokDateKey(today, -20);
+    const id = generateId();
+    const existed = (await db.select({ id: caseStatsDaily.id }).from(caseStatsDaily).where(eq(caseStatsDaily.date, dayKey))).length > 0;
+    if (!existed) {
+      await db.insert(caseStatsDaily).values({
+        id,
+        date: dayKey,
+        totalReceived: 999,
+        totalClosed: 999,
+        totalRejected: 0,
+        totalInProgress: 0,
+        avgResolutionDays: null,
+        byDepartment: {},
+        byCategory: {},
+        metadata: { dayVersion: 2, statusCounts: { received: 1, closed: 0, rejected: 0, inProgress: 0 } },
+      });
+    }
+
+    try {
+      const res = await GET(
+        new NextRequest('http://localhost/api/cron/stats-refresh', {
+          headers: { authorization: `Bearer ${secret}` },
+        }),
+      );
+      expect(res.status).toBe(200);
+      const [row] = await db.select().from(caseStatsDaily).where(eq(caseStatsDaily.date, dayKey));
+      expect(row).toBeDefined();
+      expect(isDailySnapshot(row!.metadata)).toBe(true);
+      // § ยอดถูกคำนวณจาก cases จริง ไม่ใช่ค่าตั้งต้น 999 ของแถว v2
+      expect(row!.totalReceived).not.toBe(999);
+    } finally {
+      if (!existed) await db.delete(caseStatsDaily).where(eq(caseStatsDaily.id, id));
+    }
+  });
+
+  test(' refresh พร้อมกันสองครั้ง → upsert เดียว ไม่ unique violation', async () => {    const db = await getDb();
     const secret = process.env.CRON_SECRET;
     expect(secret && secret.length >= 16).toBe(true);
     const req = () =>

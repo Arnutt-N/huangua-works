@@ -42,6 +42,7 @@ vi.mock('../settings', () => ({ getChatSetting: vi.fn(async () => true) }));
 vi.mock('../media-ingest', () => ({ ingestLineMedia: vi.fn() }));
 
 const { processWebhookEvents } = await import('./engine');
+const { LineApiError } = await import('../client');
 
 function row(overrides: Record<string, unknown>) {
   return {
@@ -89,5 +90,22 @@ describe('processWebhookEvents · การนับผล', () => {
     const outcome = await processWebhookEvents(1);
     expect(outcome.done).toBe(0);
     expect(outcome.lostOwnership).toBe(1);
+  });
+
+  it('reply token ใช้ไม่ได้ (401) → expired ไม่ใช่ done และไม่ retry', async () => {
+    // § เดิม 401 จาก LINE ถูกนับ done (failed 0) ทั้งที่ผู้ใช้ไม่ได้รับข้อความ
+    state.claimed = [row({ id: 'e4', pendingReplies: [{ type: 'text', text: 'x' }] })];
+    const transport = {
+      reply: vi.fn(async () => {
+        throw new LineApiError('/message/reply', 401, 'invalid token');
+      }),
+    };
+
+    const outcome = await processWebhookEvents(1, transport as never);
+
+    expect(outcome.done).toBe(0);
+    expect(outcome.expired).toBe(1);
+    expect(outcome.retried).toBe(0);
+    expect(state.markFailed).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ import type { LineOutgoingMessage } from '../types';
 import { handoffNotifyFlex } from '../messages/flex';
 import { getChatSetting } from '../settings';
 import { changeMode } from '../conversation';
+import { runNow, type AfterCommit } from '../webhook-events';
 
 export async function isHandoffRequest(text: string): Promise<boolean> {
   const keywords = await getChatSetting('handoff_keywords');
@@ -12,10 +13,15 @@ export async function isHandoffRequest(text: string): Promise<boolean> {
   return keywords.some((kw) => normalized.includes(kw.toLowerCase()));
 }
 
-export async function triggerHandoff(db: DbOrTx, conversationId: string): Promise<LineOutgoingMessage[]> {
+export async function triggerHandoff(
+  db: DbOrTx,
+  conversationId: string,
+  afterCommit: AfterCommit = runNow,
+): Promise<LineOutgoingMessage[]> {
   // § atomic + broadcast อยู่ใน changeMode — changeMode คืน conflict ก็ยังต้องตอบ flex
   // ตามเดิม (ผู้ใช้ขอคุยกับเจ้าหน้าที่ ต้องได้คำตอบเสมอ)
-  await changeMode(db, conversationId, 'waiting_handoff');
+  // § ต้องส่ง afterCommit ต่อ — ไม่งั้น SSE mode_change หลุดก่อน transaction commit/rollback
+  await changeMode(db, conversationId, 'waiting_handoff', {}, afterCommit);
 
   // § ตำแหน่งคิว = จำนวนห้อง waiting ที่มาก่อน (เรียง updatedAt) + ตัวเอง
   // นับหลัง changeMode ตัวเองจึงอยู่ในคิวแล้ว — ถ้านับล้มให้ตอบแบบเดิม (fail-open)

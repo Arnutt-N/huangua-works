@@ -12,9 +12,8 @@ describe('useInView hook', () => {
   });
 
   it('คืนค่า true ทันทีเมื่อไม่มี IntersectionObserver (Graceful fallback ใน test/SSR)', () => {
-    // ลบ IntersectionObserver ออกจาก global
-    // @ts-expect-error testing missing global
-    delete window.IntersectionObserver;
+    // ลบ IntersectionObserver ออกจาก global — vi.stubGlobal ถูก undo ใน afterEach
+    vi.stubGlobal('IntersectionObserver', undefined);
 
     const fakeRef = { current: document.createElement('div') };
     const { result } = renderHook(() => useInView(fakeRef));

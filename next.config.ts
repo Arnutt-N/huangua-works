@@ -16,6 +16,19 @@ import type { NextConfig } from 'next';
  */
 const isProduction = process.env.NODE_ENV === 'production';
 
+/** § origin ของ S3_ENDPOINT (Supabase Storage) — presigned URL ชี้ตรงไปที่ endpoint นี้
+ *  ถ้าไม่อยู่ใน img-src เบราว์เซอร์บล็อกทุกรูปที่แนบเรื่องและรูปในแชท LINE */
+function s3Origin(): string | null {
+  const endpoint = process.env.S3_ENDPOINT;
+  if (!endpoint) return null;
+  try {
+    const u = new URL(endpoint);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
@@ -41,11 +54,12 @@ const nextConfig: NextConfig = {
     // § LIFF SDK โหลดจาก static.line-scdn.net และเรียก api.line.me ระหว่าง init —
     // ถ้าไม่อนุญาตใน CSP ตัว provider จะติดสถานะ 'error' เงียบ ๆ แล้ว fallback เป็น
     // ฟอร์มเว็บธรรมดา (พบตอนทดสอบ T0 — e2e mock ข้าม SDK จึงตรวจไม่จับกรณีนี้)
+    const s3 = s3Origin();
     const cspDirectives = [
       "default-src 'self'",
       scriptSrc,
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https://profile.line-scdn.net https://*.line-scdn.net",
+      `img-src 'self' data: blob: https://profile.line-scdn.net https://*.line-scdn.net${s3 ? ` ${s3}` : ''}`,
       "font-src 'self' data:",
       "connect-src 'self' https://api.line.me https://access.line.me",
       "frame-ancestors 'none'",

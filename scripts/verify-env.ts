@@ -87,6 +87,14 @@ export function validateEnv(
     }
   }
 
+  // § สอง key นี้ต้องไม่ซ้ำกัน — ถ้าเท่ากัน hash ของ CID กับ LINE id กลายเป็น domain เดียว
+  //   (เดิม label เตือนไว้แต่ไม่มีใครบังคับ) เทียบเฉพาะเมื่อทั้งคู่ตั้งค่าและไม่ใช่ placeholder
+  const cidKey = env.CID_HMAC_KEY;
+  const lineKey = env.LINE_ID_HMAC_KEY;
+  if (cidKey && lineKey && !isPlaceholder(cidKey) && !isPlaceholder(lineKey) && cidKey === lineKey) {
+    errors.push('[FAIL] LINE_ID_HMAC_KEY - ห้ามใช้ค่าเดียวกับ CID_HMAC_KEY (แยก key ต่อโดเมนเสมอ)');
+  }
+
   for (const group of optionalGroups) {
     if (group.name === 'LIFF') {
       const hasLiff =
@@ -126,6 +134,10 @@ export function validateEnv(
         }
         if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
           errors.push('[FAIL] AUTH_URL - production ห้ามใช้ localhost (ตั้งเป็น canonical domain)');
+        }
+        // § trailing slash ทำให้ caller ที่ต่อ path (cron preflight) ได้ URL แบบ //api/...
+        if (u.endsWith('/')) {
+          errors.push('[FAIL] AUTH_URL - ห้ามลงท้ายด้วย / (ทำให้ URL ที่ต่อ path กลายเป็น //)');
         }
       } catch {
         errors.push(`[FAIL] AUTH_URL - URL ไม่ถูกต้อง (parse ไม่ผ่าน): ${u}`);

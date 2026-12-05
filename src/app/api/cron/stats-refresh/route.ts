@@ -18,7 +18,9 @@ import {
 } from '@/lib/cases/stats';
 import { OPEN_STATUSES, type CaseStatus } from '@/lib/cases/state-machine';
 
-const RECONCILE_DAYS = 7;
+// § 60 วัน = ช่วงที่ trend/MoM ใช้ (30 วันล่าสุด + 30 วันก่อนหน้า) — reconcile ต้องครอบทั้งหมด
+//   ไม่งั้นแถว v2 ที่ค้างอยู่นอกช่วงจะถูก isDailySnapshot ปฏิเสธและปิด MoM ไปอีกหลายสัปดาห์หลัง bump version
+const RECONCILE_DAYS = 60;
 
 interface AggregateRow {
   [key: string]: unknown;
@@ -93,7 +95,7 @@ export async function GET(req: NextRequest) {
   const metadata = {
     refreshedAt: new Date().toISOString(),
     totalCases,
-    // § ตรึง version นิยามขอบวัน Bangkok — isDailySnapshot ปฏิเสธ� snapshot รุ่นก่อน #243 (ข้อ 8)
+    // § ตรึง version นิยามขอบวัน Bangkok — isDailySnapshot ปฏิเสธ snapshot รุ่นก่อน #243 (ข้อ 8)
     dayVersion: BANGKOK_DAY_VERSION,
     // § ยอดสะสมแยกจากยอดรายวันในคอลัมน์ — snapshot เก่าไม่มี field นี้ caller ต้อง fallback
     statusCounts: {
@@ -133,9 +135,10 @@ export async function GET(req: NextRequest) {
       },
     });
 
-  // § ปิดยอดย้อนหลังในช่วงจำกัด (RECONCILE_DAYS วัน) — ซ่อมวันที่มีเคสเข้า/ปิดหลังรอบเช้า
+  // § ปิดยอดย้อนหลังในช่วง RECONCILE_DAYS วัน — ซ่อมวันที่มีเคสเข้า/ปิดหลังรอบเช้า
   //   รวมถึงวันที่ cron ขาดหรือแถวเป็นรุ่นเก่า โดยคงค่า aggregate เดิมที่ย้อนคำนวณไม่ได้ (ข้อ 11)
   //   ใช้ status = 'closed' เช่นเดียวกับยอดวันนี้และยอดสะสม ไม่รวม rejected (ข้อ 12)
+  // § รวมทุกวันเป็น query เดียวด้วย generate_series — เดิมยิง 7 queries ต่อรอบ ตอนนี้ 60 วันยังใช้ 1 query
   const reconcileStart = shiftBangkokDateKey(today, -RECONCILE_DAYS);
   const reconcileEnd = shiftBangkokDateKey(today, -1);
   const existingRows = await db
@@ -153,20 +156,20 @@ export async function GET(req: NextRequest) {
   const existingByDate = new Map(existingRows.map((r) => [r.date, r]));
   const nowIso = new Date().toISOString();
 
-  for (let offset = -RECONCILE_DAYS; offset <= -1; offset++) {
-    const dayKey = shiftBangkokDateKey(today, offset);
-    const dayDaily = await db.execute<{ arrivals: string | number; closures: string | number }>(sql`
-      SELECT
-        (SELECT count(*)::int FROM cases WHERE created_at >= ${dayKey}::date::timestamp - interval '7 hours'
-          AND created_at < (${dayKey}::date + 1)::timestamp - interval '7 hours') AS arrivals,
-        (SELECT count(*)::int FROM cases WHERE status = 'closed'
-          AND closed_at >= ${dayKey}::date::timestamp - interval '7 hours'
-          AND closed_at < (${dayKey}::date + 1)::timestamp - interval '7 hours') AS closures
-    `);
-    const dd = dayDaily[0];
-    if (!dd) continue;
-    const arrivals = numberFrom(dd.arrivals);
-    const closures = numberFrom(dd.closures);
+  const dayRows = await db.execute<{ day: string; arrivals: string | number; closures: string | number }>(sql`
+    SELECT to_char(d, 'YYYY-MM-DD') AS day,
+      (SELECT count(*)::int FROM cases WHERE created_at >= d - interval '7 hours'
+        AND created_at < d + interval '1 day' - interval '7 hours') AS arrivals,
+      (SELECT count(*)::int FROM cases WHERE status = 'closed'
+        AND closed_at >= d - interval '7 hours'
+        AND closed_at < d + interval '1 day' - interval '7 hours') AS closures
+    FROM generate_series(${reconcileStart}::date::timestamp, ${reconcileEnd}::date::timestamp, interval '1 day') AS d
+  `);
+
+  for (const day of dayRows) {
+    const dayKey = day.day;
+    const arrivals = numberFrom(day.arrivals);
+    const closures = numberFrom(day.closures);
     const prev = existingByDate.get(dayKey);
 
     if (!prev) {
@@ -191,10 +194,13 @@ export async function GET(req: NextRequest) {
         })
         .onConflictDoNothing({ target: caseStatsDaily.date });
     } else if (isDailySnapshot(prev.metadata)) {
-      await db
-        .update(caseStatsDaily)
-        .set({ totalReceived: arrivals, totalClosed: closures })
-        .where(eq(caseStatsDaily.id, prev.id));
+      // § steady state เขียนเฉพาะวันที่ยอดเปลี่ยน — วันเก่าที่ปิดแล้วไม่แตะ DB ทุกรอบ cron
+      if (prev.totalReceived !== arrivals || prev.totalClosed !== closures) {
+        await db
+          .update(caseStatsDaily)
+          .set({ totalReceived: arrivals, totalClosed: closures })
+          .where(eq(caseStatsDaily.id, prev.id));
+      }
     } else {
       const oldMeta = typeof prev.metadata === 'object' && prev.metadata !== null
         ? (prev.metadata as Record<string, unknown>)

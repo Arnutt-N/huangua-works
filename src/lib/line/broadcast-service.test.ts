@@ -280,6 +280,25 @@ describe('sendBroadcast · all path retry', () => {
     expect(broadcastMock).toHaveBeenCalledTimes(3);
   });
 
+  it('429 ยาวที่ attempt สุดท้ายของเพดาน → ล้มจริง ไม่ defer แล้ว resume แบบยิง 0 ครั้ง', async () => {
+    // § เดิม defer ด้วย attempts=1 ทำให้ batch attempts=6; resume เจอเพดานทันที → failed
+    //   โดยไม่ยิง LINE เลย, error "unknown", attempts=7 — ตอนนี้ต้องล้มพร้อม error จริงในรอบเดียว
+    const { db, batches, failedInserts } = dbStub({ id: 'bdefercap', content: [], target: 'all' });
+    batches.push({ id: 'cap-b1', broadcastId: 'bdefercap', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k', status: 'pending', attempts: MAX_TOTAL_ATTEMPTS - 1, resolvedCount: null, nextAttemptAt: null, createdAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+    broadcastMock.mockRejectedValue(rateLimited(42000));
+
+    const outcome = await sendBroadcast('bdefercap');
+
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+    expect(outcome.kind).toBe('failed');
+    // § attempts ที่บันทึก = prior + ครั้งที่ยิงจริง — ไม่เกินเพดาน และ lastError ไม่ใช่ 'unknown'
+    expect(failedInserts[0]).toMatchObject({ attempts: MAX_TOTAL_ATTEMPTS });
+    expect(String(failedInserts[0]?.lastError)).toContain('rate limited');
+    expect(String(failedInserts[0]?.lastError)).not.toBe('unknown');
+  });
+
   it('claim ไม่ได้ (ส่งแล้ว) → skipped-not-claimable', async () => {
     const { db } = dbStub(null);
     vi.mocked(getDb).mockResolvedValue(db as never);
@@ -479,7 +498,7 @@ describe('sendBroadcast · targeted multicast', () => {
       { 'pk-2': 'U2' },
     );
     // § seed แถว batch ที่มี resolvedCount แล้ว — prepareBatches เห็น existing จึงไม่สร้างใหม่
-    batches.push({ id: 'brp-b0', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null });
+    batches.push({ id: 'brp-b0', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date() });
     vi.mocked(getDb).mockResolvedValue(db as never);
 
     const outcome = await sendBroadcast('brp');
@@ -487,6 +506,48 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(multicastMock).not.toHaveBeenCalled();
     expect(outcome.kind).toBe('failed');
     expect(updates.at(-1)).toMatchObject({ status: 'failed' });
+  });
+
+  it('สลับผู้รับจำนวนเท่ากัน (same-count swap) → จับได้ด้วย hash ไม่ใช่จำนวน', async () => {
+    // § resolvedCount=2 เท่ากับจำนวนที่ resolve ได้ แต่ raw id ต่างจากที่ตรึงไว้
+    const { db, batches } = dbStub(
+      { id: 'bswap', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U9' },
+    );
+    batches.push({ id: 'swap-b0', broadcastId: 'bswap', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('bswap');
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
+  });
+
+  it('resolve ผู้รับไม่ได้เลย → ไม่เรียก multicast(to: []) และไม่บันทึก resolvedCount=0', async () => {
+    const { db, batches } = dbStub(
+      { id: 'bempty', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      {},
+    );
+    batches.push({ id: 'empty-b0', broadcastId: 'bempty', batchIndex: 0, recipientIds: ['pk-1'], recipientHashes: [hash('U1')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: null, createdAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('bempty');
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
+    expect(batches[0]).toMatchObject({ resolvedCount: null });
+  });
+
+  it('retry key อายุเกิน 24 ชม. → ปิดชุดเป็น failed ไม่ยิงด้วย key ที่หมดอายุ dedup', async () => {
+    const { db, batches } = dbStub({ id: 'bkeyage', content: [], target: 'all' });
+    batches.push({ id: 'age-b0', broadcastId: 'bkeyage', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null, createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+
+    const outcome = await sendBroadcast('bkeyage');
+
+    expect(broadcastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
   });
 });
 

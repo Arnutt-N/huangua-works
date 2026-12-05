@@ -68,12 +68,19 @@ async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
   // § runner เก็บ created_at เป็น bigint ของ epoch millis (ไม่ใช่ timestamp) — อ่านตรงได้เลย
   //   ห้ามใช้ extract(epoch …) เพราะ type ไม่ใช่ timestamp (พิสูจน์แล้ว: ParseFuncOrColumn)
   const ledger = presentRows[0]?.present
-    ? await sql<{ hash: string; createdAt: number | null }[]>`
+    ? await sql<{ hash: string; createdAt: string | number | null }[]>`
         SELECT hash, created_at::bigint AS "createdAt" FROM drizzle.__drizzle_migrations`
     : null;
   return {
     ...structure,
-    ledger: ledger ? [...ledger].map((r) => ({ hash: r.hash, ...(r.createdAt === null ? {} : { createdAt: r.createdAt }) })) : null,
+    // § postgres-js คืน bigint เป็น string — ต้อง Number() ก่อนเทียบกับ journal `when`
+    //   และคง null ไว้ (ไม่ตัดทิ้ง) ให้ gate รายงานว่า runner จะ apply ซ้ำ
+    ledger: ledger
+      ? [...ledger].map((r) => ({
+          hash: r.hash,
+          createdAt: r.createdAt === null ? null : Number(r.createdAt),
+        }))
+      : null,
   };
 }
 
