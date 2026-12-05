@@ -1,7 +1,8 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   claimed: false,
+  canReply: true,
   nextCallback: vi.fn(),
   markFailed: vi.fn(),
   reply: vi.fn(async () => undefined),
@@ -40,10 +41,11 @@ vi.mock('../webhook-events', async (importOriginal) => {
     claimNextWebhookEvent: async () => {
       if (state.claimed) return [];
       state.claimed = true;
-      return [{ id: 'event', leaseOwner: 'owner', attempts: 5, replyToken: 'token', pendingReplies: null, replyState: 'pending' }];
+      return [{ id: 'event', leaseOwner: 'owner', attempts: 5, replyToken: state.canReply ? 'token' : null, pendingReplies: null, replyState: 'pending' }];
     },
     renewLease: async () => true,
     markDone: async () => true,
+    expireReply: async () => true,
     markFailed: state.markFailed,
     restoreEvent: async () => ({ type: 'message', source: { userId: 'U1' }, message: { type: 'sticker', id: 'message' } }),
     commitEffects: async (_tx: unknown, _row: unknown, effects: () => Promise<unknown>) => effects(),
@@ -52,6 +54,12 @@ vi.mock('../webhook-events', async (importOriginal) => {
 
 const { processWebhookEvents } = await import('./engine');
 
+beforeEach(() => {
+  state.claimed = false;
+  state.canReply = true;
+  vi.clearAllMocks();
+});
+
 it('ส่งคำตอบและ callback ที่เหลือหลัง callback แจ้งเตือนล้มเหลว', async () => {
   const result = await processWebhookEvents(1, { reply: state.reply } as never);
 
@@ -59,4 +67,13 @@ it('ส่งคำตอบและ callback ที่เหลือหลั
   expect(state.nextCallback).toHaveBeenCalledOnce();
   expect(state.reply).toHaveBeenCalledOnce();
   expect(state.markFailed).not.toHaveBeenCalled();
+});
+
+it('มีคำตอบหลัง commit แต่ไม่มี reply token จึงนับเป็น expired', async () => {
+  state.canReply = false;
+
+  const result = await processWebhookEvents(1, { reply: state.reply } as never);
+
+  expect(result).toMatchObject({ done: 0, expired: 1, retried: 0 });
+  expect(state.reply).not.toHaveBeenCalled();
 });

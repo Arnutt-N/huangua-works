@@ -529,6 +529,7 @@ describe('sendBroadcast · targeted multicast', () => {
     const outcome = await sendBroadcast('bdefer');
 
     expect(outcome.kind).toBe('deferred');
+    expect(multicastMock).toHaveBeenCalledExactlyOnceWith(['U2'], [], 'kA');
     // § ต้องบันทึกตอน checkpoint ไม่ใช่รอ terminal — old code เก็บใน memory แล้วหลุดตอน defer
     expect(failedInserts).toHaveLength(1);
     expect(failedInserts[0]).toMatchObject({ recipientHash: hash('U1'), attempts: 1 });
@@ -553,19 +554,52 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(updates.at(-1)).toMatchObject({ status: 'failed' });
   });
 
-  it('สลับผู้รับจำนวนเท่ากัน (same-count swap) → จับได้ด้วย hash ไม่ใช่จำนวน', async () => {
-    // § resolvedCount=2 เท่ากับจำนวนที่ resolve ได้ แต่ raw id ต่างจากที่ตรึงไว้
+  it.each([null, 2])('ชุดผู้รับเปลี่ยน (resolvedCount=%s) ต้องปฏิเสธทั้งชุด', async (resolvedCount) => {
+    const recordResolvedCount = vi.fn();
     const { db, batches } = dbStub(
       { id: 'bswap', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
       { 'pk-1': 'U1', 'pk-2': 'U9' },
+      undefined, false, undefined, recordResolvedCount,
     );
-    batches.push({ id: 'swap-b0', broadcastId: 'bswap', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date() });
+    batches.push({ id: 'swap-b0', broadcastId: 'bswap', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: resolvedCount === null ? 0 : 1, resolvedCount, nextAttemptAt: null, createdAt: new Date() });
     vi.mocked(getDb).mockResolvedValue(db as never);
 
     const outcome = await sendBroadcast('bswap');
 
+    expect(outcome).toMatchObject({ kind: 'failed', totalRecipients: 2, successCount: 0, failedCount: 2 });
+    expect(recordResolvedCount).not.toHaveBeenCalled();
     expect(multicastMock).not.toHaveBeenCalled();
-    expect(outcome.kind).toBe('failed');
+  });
+
+  it('ผู้รับที่หายตอนส่งชุดย่อยกลับมาก่อน retry → ปิดชุดเป็น failed โดยไม่ส่งเพิ่ม', async () => {
+    const { db, batches } = dbStub(
+      { id: 'breturn', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U2' },
+    );
+    // § ตอนส่งครั้งแรก resolve ได้แค่ U2 จึงตรึง resolvedCount=1 แม้มีผู้รับที่ตรึงไว้สองคน
+    batches.push({ id: 'return-b0', broadcastId: 'breturn', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 1, nextAttemptAt: null, createdAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('breturn');
+
+    expect(outcome).toMatchObject({ kind: 'failed', totalRecipients: 2, successCount: 0, failedCount: 2 });
+    expect(multicastMock).not.toHaveBeenCalled();
+  });
+
+  it('กู้ชุดเก่าที่บันทึกผู้รับเป็น 0 เมื่อพบผู้รับเดิมครบ', async () => {
+    const { db, batches, updates } = dbStub(
+      { id: 'blegacy', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U2' },
+    );
+    batches.push({ id: 'legacy-b0', broadcastId: 'blegacy', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 0, nextAttemptAt: null, createdAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('blegacy');
+
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 2, failedCount: 0 });
+    expect(multicastMock).toHaveBeenCalledExactlyOnceWith(['U1', 'U2'], [], 'k');
+    expect(updates.at(-1)).toMatchObject({ status: 'sent', successCount: 2, failedCount: 0 });
   });
 
   it('resolve ผู้รับไม่ได้เลย → ไม่เรียก multicast(to: []) และไม่บันทึก resolvedCount=0', async () => {
