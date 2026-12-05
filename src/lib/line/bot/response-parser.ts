@@ -1,4 +1,5 @@
 import type { LineOutgoingMessage } from '../types';
+import type { DbOrTx } from '@/lib/db';
 import { parseQuickReply } from '../reply-object-validation';
 
 /** ข้อความกลางเมื่อ ref แก้ไม่ได้เลย — ไม่ส่งดิบ $object_id ถึงประชาชน */
@@ -101,7 +102,7 @@ function buildBaseMessage(
   }
 }
 
-export async function parseResponseText(text: string): Promise<LineOutgoingMessage[]> {
+export async function parseResponseText(text: string, context?: DbOrTx): Promise<LineOutgoingMessage[]> {
   const messages: LineOutgoingMessage[] = [];
   let lastIndex = 0;
 
@@ -109,7 +110,7 @@ export async function parseResponseText(text: string): Promise<LineOutgoingMessa
     const before = text.slice(lastIndex, match.index).trim();
     if (before) messages.push({ type: 'text', text: before });
 
-    const resolved = await resolveObjectRef(match[1]!);
+    const resolved = await resolveObjectRef(match[1]!, context);
     if (resolved) {
       messages.push(resolved);
     } else {

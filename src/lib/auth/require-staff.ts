@@ -8,6 +8,8 @@ import { firstOrUndefined } from '@/lib/db/query-helpers';
 import { users } from '@/lib/db/schema';
 import { AUDIT_ACTIONS, logAudit } from '@/lib/audit';
 import { CASE_SUPERVISOR_ROLES, loginDenialReason, SUPERADMIN_ONLY, type UserRole } from '@/lib/auth/roles';
+import { getTierRoles, tierKeyForRoles } from '@/lib/auth/tiers';
+import { clientIpFromHeaders } from '@/lib/rate-limit/client-ip';
 
 /**
  * UI gate ฝั่ง supervisor action — ใช้ tier matrix เดียวกับ server (`resolveAllowedRoles`)
@@ -17,7 +19,6 @@ export async function canUseSupervisorAction(role: UserRole): Promise<boolean> {
   const allowed = await resolveAllowedRoles(CASE_SUPERVISOR_ROLES);
   return allowed?.includes(role) ?? false;
 }
-import { getTierRoles, tierKeyForRoles } from '@/lib/auth/tiers';
 
 /**
  * § จุดคอขวดเดียวที่ map whitelist → tier key (เทียบด้วยค่า ไม่ใช่ reference —
@@ -41,7 +42,6 @@ export async function resolveAllowedRoles(
     return SUPERADMIN_ONLY;
   }
 }
-import { clientIpFromHeaders } from '@/lib/rate-limit/client-ip';
 
 /**
  * ดึง IP address จาก request headers ของ server action / server component

@@ -73,7 +73,7 @@ interface StubResult {
   batches: Record<string, unknown>[];
 }
 
-function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, rawOrder?: string[]): StubResult {
+function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, rawOrder?: string[], lostOnLock: boolean | (() => boolean) = false, beforeUserRead?: () => void, beforeBatchUpdate?: () => void): StubResult {
   const updates: Record<string, unknown>[] = [];
   const failedInserts: Record<string, unknown>[] = [];
   const failedInsertBatches: Record<string, unknown>[][] = [];
@@ -89,8 +89,11 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
         set: (v: Record<string, unknown>) => {
           if (name === 'chat_broadcasts') updates.push(v);
           return {
-          where: () => ({
+          where: () => {
+            if (name === 'chat_broadcast_batches' && v.resolvedCount !== undefined) beforeBatchUpdate?.();
+            return {
             returning: async () => {
+              if (name === 'chat_broadcasts' && v.status === undefined && (typeof lostOnLock === 'function' ? lostOnLock() : lostOnLock)) return [];
               if (name === 'chat_broadcast_batches') {
                 batches.forEach((b) => {
                   if ((v.status === 'accepted' || v.attempts !== undefined) && b.id !== v.id) return;
@@ -105,7 +108,8 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
               return [];
             },
             then: (resolve: (x: unknown) => void) => resolve([]),
-          }),
+          };
+          },
           };
         },
       };
@@ -113,7 +117,10 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
     select: () => ({
       from: (table: unknown) => {
         const name = getTableName(table as Parameters<typeof getTableName>[0]);
-        return { where: async () => name === 'chat_broadcast_batches' ? batches : name === 'line_users' ? orderedValues : [] };
+        return { where: async () => {
+          if (name === 'line_users') beforeUserRead?.();
+          return name === 'chat_broadcast_batches' ? batches : name === 'line_users' ? orderedValues : [];
+        } };
       },
     }),
     insert: (table: unknown) => {
@@ -309,6 +316,44 @@ describe('sendBroadcast · all path retry', () => {
 });
 
 describe('sendBroadcast · targeted multicast', () => {
+  it('lost lease ก่อนเตรียมชุดต้องไม่ตรึงผู้รับหรือส่งข้อความ', async () => {
+    const { db, batchInserts } = dbStub(
+      { id: 'lost-before-prepare', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' },
+      undefined,
+      true,
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('lost-before-prepare');
+
+    expect(outcome.kind).toBe('skipped-not-claimable');
+    expect(batchInserts).toHaveLength(0);
+    expect(multicastMock).not.toHaveBeenCalled();
+  });
+
+  it('บันทึกเหตุผลของแต่ละชุดที่ส่งไม่สำเร็จแยกกัน', async () => {
+    const ids = Array.from({ length: MULTICAST_BATCH_SIZE + 1 }, (_, i) => `pk-${i}`);
+    const rawByInternal = Object.fromEntries(ids.map((id, i) => [id, `U${i}`]));
+    const { db, failedInserts } = dbStub(
+      { id: 'different-errors', content: [], target: { kind: 'line_user_ids', ids } },
+      rawByInternal,
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock
+      .mockRejectedValueOnce(new LineApiError('/message/multicast', 400, 'first failure'))
+      .mockRejectedValueOnce(new LineApiError('/message/multicast', 403, 'second failure'));
+
+    const outcome = await sendBroadcast('different-errors');
+
+    expect(outcome.kind).toBe('failed');
+    const lastRecipient = Object.values(rawByInternal).sort().at(-1)!;
+    expect(failedInserts.find((item) => item.recipientHash === hash(lastRecipient))?.lastError)
+      .toContain('second failure');
+    expect(failedInserts.find((item) => item.recipientHash !== hash(lastRecipient))?.lastError)
+      .toContain('first failure');
+  });
+
   it('501 recipients แบ่ง 2 ชุด retry key ต่างกัน และ retry ในชุดใช้ key ของชุด', async () => {
     const total = MULTICAST_BATCH_SIZE + 1;
     const ids: string[] = [];
@@ -578,6 +623,59 @@ describe('recoverStaleSending', () => {
 });
 
 describe('sendBroadcast · lease owner', () => {
+  it('database ล้มตอนอ่านผู้รับสำหรับส่ง ไม่ปิด broadcast เป็น failed', async () => {
+    let reads = 0;
+    const { db, updates } = dbStub(
+      { id: 'recipient-read-error', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' }, undefined, false,
+      () => { if (++reads === 2) throw new Error('recipient read unavailable'); },
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    await expect(sendBroadcast('recipient-read-error')).rejects.toThrow('recipient read unavailable');
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(updates.some((update) => update.status === 'failed')).toBe(false);
+  });
+
+  it('database ล้มตอนบันทึกจำนวนผู้รับ ไม่ปิด broadcast เป็น failed', async () => {
+    const { db, updates } = dbStub(
+      { id: 'recipient-write-error', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' }, undefined, false, undefined,
+      () => { throw new Error('recipient write unavailable'); },
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    await expect(sendBroadcast('recipient-write-error')).rejects.toThrow('recipient write unavailable');
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(updates.some((update) => update.status === 'failed')).toBe(false);
+  });
+
+  it('database ล้มขณะตรวจ lease ไม่ปิด broadcast เป็น failed และไม่ส่ง LINE', async () => {
+    let checks = 0;
+    const { db, updates } = dbStub({ id: 'owner-check-error', content: [], target: { kind: 'all' } }, {}, undefined, () => {
+      if (++checks === 2) throw new Error('database unavailable');
+      return false;
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    await expect(sendBroadcast('owner-check-error')).rejects.toThrow('database unavailable');
+    expect(broadcastMock).not.toHaveBeenCalled();
+    expect(updates.some((update) => update.status === 'failed')).toBe(false);
+  });
+
+  it('หยุด retry เมื่อ worker เสีย lease หลังส่งครั้งแรก', async () => {
+    let lost = false;
+    const { db } = dbStub({ id: 'lost-before-retry', content: [], target: { kind: 'all' } }, {}, undefined, () => lost);
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    broadcastMock.mockImplementationOnce(async () => {
+      lost = true;
+      throw transient500();
+    });
+
+    const outcome = await sendBroadcast('lost-before-retry');
+
+    expect(outcome.kind).toBe('skipped-not-claimable');
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+  });
+
   it('429 Retry-After ยาว → defer พร้อม next_attempt ไม่ครอง worker', async () => {
     const { db, updates } = dbStub({ id: 'b429', content: [], target: { kind: 'all' } });
     vi.mocked(getDb).mockResolvedValue(db as never);
