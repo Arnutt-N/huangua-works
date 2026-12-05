@@ -105,6 +105,8 @@ export function monthOverMonthLabel(summary: TrendWindowSummary): string {
  * § รวมยอดช่วง 7 วัน และ 30 วันเทียบ 30 วันก่อนหน้า โดยอิง Bangkok date key เป็นขอบเขตปฏิทิน
  *   ไม่ใช่ตัดจากจำนวนแถว (slice) ซึ่งทำให้วันขาดเลื่อนช่วงเทียบไปคนละจำนวนวัน (ข้อ 11)
  */
+export const TREND_COMPARISON_DAYS = 30;
+
 export function summarizeTrendWindows(
   points: readonly { date: string; received: number }[],
   todayKey: string,
@@ -125,8 +127,8 @@ export function summarizeTrendWindows(
     return { sum, missing };
   };
   const r7 = sumRange(-6, 0);
-  const c30 = sumRange(-29, 0);
-  const p30 = sumRange(-59, -30);
+  const c30 = sumRange(1 - TREND_COMPARISON_DAYS, 0);
+  const p30 = sumRange(1 - 2 * TREND_COMPARISON_DAYS, -TREND_COMPARISON_DAYS);
   return {
     recentIntakeVelocity: r7.sum,
     currentMonthIntake: c30.sum,

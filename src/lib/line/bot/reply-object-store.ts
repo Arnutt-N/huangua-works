@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { getDb } from '@/lib/db';
+import { getDb, type DbOrTx } from '@/lib/db';
 import { chatReplyObjects } from '@/lib/db/schema';
 import type { LineOutgoingMessage } from '../types';
 import { buildMessageFromObject } from './response-parser';
@@ -10,8 +10,9 @@ import { buildMessageFromObject } from './response-parser';
  */
 export async function loadReplyObject(
   by: { objectId: string } | { id: string },
+  context?: DbOrTx,
 ): Promise<LineOutgoingMessage | null> {
-  const db = await getDb();
+  const db = context ?? await getDb();
   const cond = 'objectId' in by
     ? eq(chatReplyObjects.objectId, by.objectId)
     : eq(chatReplyObjects.id, by.id);
@@ -25,11 +26,11 @@ export async function loadReplyObject(
 }
 
 /** ref แบบ $object_id:slug ในข้อความตอบกลับ */
-export function resolveObjectRef(objectId: string): Promise<LineOutgoingMessage | null> {
-  return loadReplyObject({ objectId });
+export function resolveObjectRef(objectId: string, context?: DbOrTx): Promise<LineOutgoingMessage | null> {
+  return loadReplyObject({ objectId }, context);
 }
 
 /** intent response ที่ผูกด้วย PK id */
-export function resolveReplyObject(id: string): Promise<LineOutgoingMessage | null> {
-  return loadReplyObject({ id });
+export function resolveReplyObject(id: string, context?: DbOrTx): Promise<LineOutgoingMessage | null> {
+  return loadReplyObject({ id }, context);
 }

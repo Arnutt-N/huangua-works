@@ -37,6 +37,19 @@ const config = [
   },
   ...nextFlat,
   {
+    files: ['src/app/**/*.{ts,tsx,js,jsx}'],
+    ignores: ['**/*.test.{ts,tsx,js,jsx}', '**/*.spec.{ts,tsx,js,jsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{
+          group: ['@/lib/db', '@/lib/db/index', '**/lib/db', '**/lib/db/index'],
+          importNames: ['closeDb'],
+          message: 'ห้ามปิด shared database connection จาก route หรือหน้าเว็บ',
+        }],
+      }],
+    },
+  },
+  {
     rules: {
       /* สีต้องมาจาก token เท่านั้น — ห้ามเขียนค่า oklch ดิบใน .ts/.tsx
        *

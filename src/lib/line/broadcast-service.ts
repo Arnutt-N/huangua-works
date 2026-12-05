@@ -73,6 +73,13 @@ class BroadcastDeferredError extends Error {
   }
 }
 
+class BroadcastLostOwnershipError extends Error {}
+class BroadcastDatabaseError extends Error {
+  constructor(readonly originalError: unknown) {
+    super(originalError instanceof Error ? originalError.message : 'ตรวจสอบ lease ไม่สำเร็จ');
+  }
+}
+
 interface SendResult {
   attempts: number;
   /** LINE ตอบ 409 ว่ารับคำขอด้วย retry key นี้ไปแล้ว — ผู้รับคือชุดของคำขอแรกที่ถูกรับ */
@@ -103,6 +110,7 @@ async function sendWithRetry(
       const ack = await send(retryKey);
       return { attempts: made, replayed: ack?.replayed === true };
     } catch (err) {
+      if (err instanceof BroadcastLostOwnershipError || err instanceof BroadcastDatabaseError) throw err;
       lastError = err;
       if (!isTransientError(err) || made === MAX_ATTEMPTS) break;
       const delay = retryDelayMs(err, made);
@@ -187,14 +195,16 @@ async function deliverAndRecord(
     const outcome = await markFailed(db, id, 'เป้าหมาย broadcast ไม่ถูกต้อง', { total: 0, success: 0, failed: 0 }, owner);
     return outcome.kind === 'skipped-not-claimable' ? outcome : { kind: 'skipped-invalid-target' };
   }
-  const batches = await prepareBatches(db, id, target);
+  const prepared = await writeAsOwner(db, id, owner, (tx) => prepareBatches(tx, id, target));
+  if (!prepared.owned) return { kind: 'skipped-not-claimable' };
+  const batches = prepared.value;
   if (target.kind === 'line_user_ids' && batches.length === 0) {
     return markFailed(db, id, 'ไม่พบผู้รับเป้าหมายในระบบ', { total: 0, success: 0, failed: 0 }, owner);
   }
   return deliverPreparedBatches(db, id, messages, owner, batches, target);
 }
 
-async function prepareBatches(db: Db, id: string, target: BroadcastTarget): Promise<BatchRow[]> {
+async function prepareBatches(db: DbOrTx, id: string, target: BroadcastTarget): Promise<BatchRow[]> {
   const existing = await db.select().from(chatBroadcastBatches).where(eq(chatBroadcastBatches.broadcastId, id));
   if (existing.length > 0) return existing.sort((a, b) => a.batchIndex - b.batchIndex);
 
@@ -331,6 +341,18 @@ async function deliverPreparedBatches(
   }
   const attemptsById = new Map<string, number>();
   const rejected: BatchRow[] = [];
+  const databaseOperation = async <T>(operation: () => PromiseLike<T>): Promise<T> => {
+    try {
+      return await operation();
+    } catch (error) {
+      throw new BroadcastDatabaseError(error);
+    }
+  };
+  const sendAsOwner = async (send: () => Promise<{ replayed: boolean } | void>) => {
+    const ownership = await databaseOperation(() => writeAsOwner(db, id, owner, async () => undefined));
+    if (!ownership.owned) throw new BroadcastLostOwnershipError();
+    return send();
+  };
 
   for (const batch of batches) {
     if (acceptedIds.has(batch.id)) continue;
@@ -351,14 +373,14 @@ async function deliverPreparedBatches(
         // § key ถูกส่งไปแล้วอย่างน้อยหนึ่งครั้งและเลยอายุ dedup — replay ต่อเสี่ยงข้อความซ้ำ ปิดชุดเป็น failed
         result = { ok: false, error: new BroadcastSendError(new Error(RETRY_KEY_EXPIRED_ERROR), 0) };
       } else if (batch.recipientIds === null) {
-        const send = await sendWithRetry(batch.retryKey, (key) => broadcastMessage(messages, key), batch.attempts);
+        const send = await sendWithRetry(batch.retryKey, (key) => sendAsOwner(() => broadcastMessage(messages, key)), batch.attempts);
         result = { ok: true, send, sentCount: 0, unresolved: [] }; // path 'all' ไม่มีรายชื่อ — นับจาก dry-run ตอนท้าย
       } else {
         // § resolve รายชื่อจากแถว batch ที่ตรึงไว้ — retry key ผูกกับชุดผู้รับชุดนี้เท่านั้น
-        const rows = await db
+        const rows = await databaseOperation(async () => await db
           .select({ id: lineUsers.id, lineUserIdEnc: lineUsers.lineUserIdEnc })
           .from(lineUsers)
-          .where(inArray(lineUsers.id, batch.recipientIds));
+          .where(inArray(lineUsers.id, batch.recipientIds!)));
         // § ใช้ลำดับ PK ที่ตรึงไว้ตอนเตรียมชุด — ผล query ตอนส่งอาจสลับลำดับได้
         const rawByPk = new Map<string, string>();
         for (const r of rows) {
@@ -380,9 +402,9 @@ async function deliverPreparedBatches(
           // § บันทึกจำนวนในคำขอที่กำลังจะส่งก่อนยิง (เฉพาะครั้งแรก) — ถ้า LINE รับแต่ตอบกลับไม่ถึง
           //   รอบ retry ที่ได้ 409 ต้องใช้จำนวนของคำขอแรก ไม่ใช่ขนาดรายชื่อรอบใหม่
           if (batch.resolvedCount === null) {
-            const recorded = await writeAsOwner(db, id, owner, (tx) =>
+            const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
               tx.update(chatBroadcastBatches).set({ resolvedCount: rawIds.length, updatedAt: new Date() })
-                .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+                .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')))));
             if (!recorded.owned) return { kind: 'skipped-not-claimable' };
           }
           // § LINE retry key ผูกกับ payload เดิม — replay ที่รายชื่อต่างจากคำขอแรกจะไม่ถูก dedup
@@ -396,7 +418,7 @@ async function deliverPreparedBatches(
           if (batch.resolvedCount !== null && membershipChanged) {
             result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
           } else {
-            const send = await sendWithRetry(batch.retryKey, (key) => multicast(rawIds, messages, key), batch.attempts);
+            const send = await sendWithRetry(batch.retryKey, (key) => sendAsOwner(() => multicast(rawIds, messages, key)), batch.attempts);
             // § 409 replay ผู้รับคือชุดของคำขอแรกที่ LINE รับ (resolvedCount ที่ตรึงไว้)
             const firstRequestCount = batch.resolvedCount ?? rawIds.length;
             const sentCount = send.replayed ? firstRequestCount : rawIds.length;
@@ -406,6 +428,8 @@ async function deliverPreparedBatches(
         }
       }
     } catch (err) {
+      if (err instanceof BroadcastLostOwnershipError) return { kind: 'skipped-not-claimable' };
+      if (err instanceof BroadcastDatabaseError) throw err.originalError;
       if (err instanceof BroadcastDeferredError) {
         result = { deferred: err };
       } else if (err instanceof BroadcastSendError) {
@@ -460,7 +484,7 @@ async function deliverPreparedBatches(
         .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
     if (!failedWrite.owned) return { kind: 'skipped-not-claimable' };
     attemptsById.set(batch.id, totalAttempts);
-    rejected.push(batch);
+    rejected.push({ ...batch, lastError: error.slice(0, 500) });
   }
 
   const accepted = batches.filter((b) => acceptedIds.has(b.id));

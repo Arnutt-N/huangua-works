@@ -14,7 +14,7 @@ export const authConfig = {
   // § Credentials provider (email+password) บังคับให้ใช้ JWT — Auth.js v5 ไม่รองรับ
   // database session strategy กับ Credentials (provider ไม่ไหลผ่าน adapter เหมือน OAuth)
   // revoke ของจริง (suspend บัญชีกลางคัน) ทำผ่าน per-request role/isActive DB re-check
-  // ใน src/app/admin/page.tsx แทน — พฤติกรรมเทียบเท่า Supabase เดิม (JWT 1h + re-check ทุกหน้า)
+  // ใน src/lib/auth/require-staff.ts แทน — พฤติกรรมเทียบเท่า Supabase เดิม (JWT 1h + re-check ทุกหน้า)
   // § maxAge 30 วัน — นี่เป็นแค่ "อายุ cookie สูงสุด" สำหรับเคส remember-me; อายุ session
   // จริงถูกบังคับราย token ผ่าน expiresAt claim ใน jwt callback (src/auth.ts):
   // ไม่ติ๊ก "จดจำฉัน" = 1h, ติ๊ก = 30d — jwt คืน null เมื่อเกิน expiresAt แม้ cookie ยังอยู่

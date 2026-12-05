@@ -211,7 +211,7 @@ export async function deleteResponsible(
     const referenced = await firstOrUndefined(
       db.select({ id: cases.id }).from(cases).where(eq(cases.legacyResponsibleRaw, raw)).limit(1),
     );
-    if (referenced) return { error: 'ลบ mapping นี้ไม่ได้ — มีเรื่องย้อนหลังอ้างถึงอยู่ ให้ปิดใช้งานแทน' };
+    if (referenced) return { error: 'ลบรายการเชื่อมโยงนี้ไม่ได้ เนื่องจากมีเรื่องย้อนหลังอ้างถึงอยู่ ให้ปิดใช้งานแทน' };
 
     await db.delete(legacyResponsibleMap).where(eq(legacyResponsibleMap.raw, raw));
     await logAudit({

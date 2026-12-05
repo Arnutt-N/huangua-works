@@ -1,4 +1,4 @@
-import { getDb } from '../db';
+import { getDb, type DbOrTx } from '../db';
 import { chatSettings } from '../db/schema';
 import { generateId } from '../id';
 import { COPY } from '@/lib/copy';
@@ -91,8 +91,8 @@ function normalizeSetting(key: keyof ChatSettingsDefaults, value: unknown): Chat
 }
 
 // โหลดทุก key ในคิวรีเดียว (ตารางมีไม่กี่แถว) แทนการคิวรีทีละ key แบบเดิม
-async function loadAllSettings(): Promise<ChatSettingsDefaults> {
-  const db = await getDb();
+async function loadAllSettings(context?: DbOrTx): Promise<ChatSettingsDefaults> {
+  const db = context ?? await getDb();
   const rows = await db
     .select({ key: chatSettings.key, value: chatSettings.value })
     .from(chatSettings);
@@ -112,10 +112,18 @@ const settingsCache = createVersionedCache({
   versionCheckMs: BOT_CONFIG_VERSION_CHECK_MS,
 });
 
+export interface ChatSettingsScope {
+  settings?: Promise<ChatSettingsDefaults>;
+}
+
 export async function getChatSetting<K extends keyof ChatSettingsDefaults>(
   key: K,
+  context?: DbOrTx,
+  scope?: ChatSettingsScope,
 ): Promise<ChatSettingsDefaults[K]> {
-  const all = await settingsCache.get();
+  const all = context
+    ? await (scope ? (scope.settings ??= loadAllSettings(context)) : loadAllSettings(context))
+    : await settingsCache.get();
   return all[key];
 }
 
