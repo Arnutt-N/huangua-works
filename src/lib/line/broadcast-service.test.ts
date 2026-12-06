@@ -73,7 +73,7 @@ interface StubResult {
   batches: Record<string, unknown>[];
 }
 
-function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, rawOrder?: string[], lostOnLock: boolean | (() => boolean) = false, beforeUserRead?: () => void, beforeBatchUpdate?: () => void): StubResult {
+function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, rawOrder?: string[], lostOnLock: boolean | (() => boolean) = false, beforeUserRead?: () => void, beforeBatchUpdate?: () => void, failCheckpoint?: () => void): StubResult {
   const updates: Record<string, unknown>[] = [];
   const failedInserts: Record<string, unknown>[] = [];
   const failedInsertBatches: Record<string, unknown>[][] = [];
@@ -82,6 +82,7 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
   let claimCount = 0;
   const orderedValues = (rawOrder ?? Object.keys(rawByInternal)).map((id) => ({ lineUserIdEnc: rawByInternal[id]!, id }));
 
+  const dialect = new PgDialect();
   const db = {
     update: (table: unknown) => {
       const name = getTableName(table as Parameters<typeof getTableName>[0]);
@@ -89,18 +90,30 @@ function dbStub(row: Row | null, rawByInternal: Record<string, string> = {}, raw
         set: (v: Record<string, unknown>) => {
           if (name === 'chat_broadcasts') updates.push(v);
           return {
-          where: () => {
-            if (name === 'chat_broadcast_batches' && v.resolvedCount !== undefined) beforeBatchUpdate?.();
+          where: (condition?: unknown) => {
+            if (name === 'chat_broadcast_batches') {
+              // § จำลอง process ตายหลัง LINE รับ แต่ก่อน checkpoint — marker (resolvedCount/attempts) ถูกเขียนแล้ว
+              if (v.status === 'accepted' && failCheckpoint !== undefined) failCheckpoint();
+              // § เขียนแถว batch ทันทีตอน await where — marker ก่อนยิงไม่ได้เรียก .returning
+              if (v.resolvedCount !== undefined) beforeBatchUpdate?.();
+              // § ใช้ id จาก where จริง — เดิมเทียบกับ v.id ที่ไม่มีใน set จึงไม่เคยอัปเดตแถว batch
+              // § ชื่อคอลัมน์ เช่น "pending" ใน set อาจชนกับค่าสถานะ — เลือกเฉพาะ param ที่ตรงกับ id จริง
+              const params = condition === undefined
+                ? []
+                : dialect.sqlToQuery(condition as Parameters<typeof dialect.sqlToQuery>[0]).params;
+              const id = params.find((p) => typeof p === 'string' && p !== v.status && batches.some((b) => b.id === p));
+              batches.forEach((b) => {
+                if (id !== undefined && b.id !== id) return;
+                Object.assign(b, v);
+              });
+              return {
+                returning: async () => [{}],
+                then: (resolve: (x: unknown) => void) => resolve([]),
+              };
+            }
             return {
             returning: async () => {
               if (name === 'chat_broadcasts' && v.status === undefined && (typeof lostOnLock === 'function' ? lostOnLock() : lostOnLock)) return [];
-              if (name === 'chat_broadcast_batches') {
-                batches.forEach((b) => {
-                  if ((v.status === 'accepted' || v.attempts !== undefined) && b.id !== v.id) return;
-                  Object.assign(b, v);
-                });
-                return [{}];
-              }
               claimCount++;
               if (row && claimCount <= 2 && v.status === 'sending') return [row];
               if (v.status === 'scheduled') return [{ id: 'stale-1' }];
@@ -511,6 +524,25 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(multicastMock).not.toHaveBeenCalled();
   });
 
+  it('F4 · ผู้รับทุกคนอ่านไม่ได้ตอนเตรียมชุด → failed = total ไม่ใช่ 0 พร้อมแถวเหตุผล unresolved:', async () => {
+    // § เดิม total=0 failed=0 ทั้งที่ผู้รับที่ตั้งใจมีอยู่ — ยอดต้องสอดคล้องกับแถวรายละเอียด
+    const ids = ['pk-a', 'pk-b', 'pk-a'];
+    const { db, failedInserts, updates } = dbStub({ id: 'ballbad', content: [], target: { kind: 'line_user_ids', ids } }, {});
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('ballbad');
+
+    expect(outcome).toMatchObject({ kind: 'failed', totalRecipients: 2, successCount: 0, failedCount: 2 });
+    expect(updates.at(-1)).toMatchObject({ status: 'failed', totalRecipients: 2, successCount: 0, failedCount: 2 });
+    expect(multicastMock).not.toHaveBeenCalled();
+    // § dedup ตาม intended ids — สองแถว ไม่ใช่สาม
+    expect(failedInserts).toHaveLength(2);
+    expect(new Set(failedInserts.map((row) => row.recipientHash))).toEqual(new Set([
+      hash('unresolved:pk-a'),
+      hash('unresolved:pk-b'),
+    ]));
+  });
+
   it('ชุดที่ LINE รับแล้วแต่ผู้รับบางคนหายตอนส่ง + ชุดถัดไป defer → รายละเอียดที่หายยังถูกบันทึก (ไม่หลุดตอน defer)', async () => {
     // A: pending มี 2 ผู้รับ แต่ตอนส่ง resolve ได้คนเดียว (pk-2) → unresolved = hash(U1)
     // B: pending มี deadline ในอนาคต → ทำให้รอบนี้จบเป็น deferred ก่อนเขียนผล terminal
@@ -544,7 +576,7 @@ describe('sendBroadcast · targeted multicast', () => {
       { 'pk-2': 'U2' },
     );
     // § seed แถว batch ที่มี resolvedCount แล้ว — prepareBatches เห็น existing จึงไม่สร้างใหม่
-    batches.push({ id: 'brp-b0', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date() });
+    batches.push({ id: 'brp-b0', broadcastId: 'brp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 0, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() });
     vi.mocked(getDb).mockResolvedValue(db as never);
 
     const outcome = await sendBroadcast('brp');
@@ -552,6 +584,24 @@ describe('sendBroadcast · targeted multicast', () => {
     expect(multicastMock).not.toHaveBeenCalled();
     expect(outcome.kind).toBe('failed');
     expect(updates.at(-1)).toMatchObject({ status: 'failed' });
+  });
+
+  it('F4 · subset เดิมหลัง response หาย → กู้ชุดเดิมได้ ไม่นับผู้รับที่ LINE รับแล้วเป็นล้มเหลว', async () => {
+    // § คำขอแรกส่งเฉพาะ pk-2 (resolvedCount=1) แล้ว response หายก่อน checkpoint; รอบกู้ pk-1 ยังหาย
+    //   แต่ผู้รับที่ resolve ได้ (pk-2) hash ตรงตำแหน่งเดิมและจำนวนเท่าคำขอแรก → ต้อง replay ไม่ใช่ failed
+    const { db, batches, updates } = dbStub(
+      { id: 'bsubset', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-2': 'U2' },
+    );
+    batches.push({ id: 'subset-b0', broadcastId: 'bsubset', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 1, nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('bsubset');
+
+    expect(multicastMock).toHaveBeenCalledExactlyOnceWith(['U2'], [], 'k');
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 2, successCount: 1, failedCount: 1 });
+    expect(updates.at(-1)).toMatchObject({ status: 'sent', successCount: 1, failedCount: 1 });
   });
 
   it.each([null, 2])('ชุดผู้รับเปลี่ยน (resolvedCount=%s) ต้องปฏิเสธทั้งชุด', async (resolvedCount) => {
@@ -619,7 +669,7 @@ describe('sendBroadcast · targeted multicast', () => {
 
   it('retry key อายุเกิน 24 ชม. → ปิดชุดเป็น failed ไม่ยิงด้วย key ที่หมดอายุ dedup', async () => {
     const { db, batches } = dbStub({ id: 'bkeyage', content: [], target: 'all' });
-    batches.push({ id: 'age-b0', broadcastId: 'bkeyage', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null, createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+    batches.push({ id: 'age-b0', broadcastId: 'bkeyage', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null, createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000), updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
     vi.mocked(getDb).mockResolvedValue(db as never);
     followerMock.mockResolvedValue({ userIds: [] });
 
@@ -627,6 +677,115 @@ describe('sendBroadcast · targeted multicast', () => {
 
     expect(broadcastMock).not.toHaveBeenCalled();
     expect(outcome.kind).toBe('failed');
+  });
+});
+
+describe('F3 · attempts ถูกบันทึกก่อน LINE รับ (crash หลัง ack ก่อน checkpoint)', () => {
+  it('all path: marker attempts=1 ถูกเขียนก่อนยิง, LINE รับแล้ว checkpoint ล้ม → กู้ภายใน TTL ไม่ส่งซ้ำ', async () => {
+    // § รอบแรก LINE รับคำขอ (broadcastMock คืน ack) แต่ checkpoint (accepted) ล้ม = process ตายหลัง ack
+    const first = dbStub(
+      { id: 'bcrash', content: [], target: { kind: 'all' } },
+      {}, undefined, false, undefined, undefined,
+      () => { throw new Error('process died before checkpoint'); },
+    );
+    vi.mocked(getDb).mockResolvedValueOnce(first.db as never);
+    followerMock.mockResolvedValue({ userIds: ['U1'] });
+    broadcastMock.mockResolvedValueOnce(undefined);
+
+    await expect(sendBroadcast('bcrash')).rejects.toThrow('process died before checkpoint');
+    // § marker ก่อนยิง: attempts > 0 ยัง pending, resolvedCount ยัง null (all path) และ updatedAt คือเวลาของ marker
+    expect(first.batches[0]).toMatchObject({ status: 'pending', attempts: 1, resolvedCount: null });
+    expect(first.batches[0]?.updatedAt).toBeInstanceOf(Date);
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+    const firstKey = broadcastMock.mock.calls[0]?.[1];
+    const markerAt = first.batches[0]!.updatedAt as Date;
+    broadcastMock.mockClear();
+
+    // § รอบกู้ภายใน TTL — replay ด้วย key เดิม LINE ตอบ 409 (replayed) จึงไม่ส่งซ้ำ
+    const second = dbStub({ id: 'bcrash', content: [], target: { kind: 'all' } });
+    second.batches.push({ ...first.batches[0]!, updatedAt: markerAt });
+    vi.mocked(getDb).mockResolvedValueOnce(second.db as never);
+    broadcastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('bcrash');
+
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+    expect(broadcastMock.mock.calls[0]?.[1]).toBe(firstKey);
+    expect(outcome).toMatchObject({ kind: 'sent' });
+  });
+
+  it('all path: กู้หลัง marker เกิน 24 ชม. → หยุดส่งและรายงานไม่ทราบผล (ไม่ยิงซ้ำ)', async () => {
+    const { db, batches, updates } = dbStub({ id: 'bcrash-old', content: [], target: 'all' });
+    batches.push({
+      id: 'crash-old', broadcastId: 'bcrash-old', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null,
+      createdAt: new Date(Date.now() - 30 * 60 * 60 * 1000),
+      updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: ['U1'] });
+
+    const outcome = await sendBroadcast('bcrash-old');
+
+    expect(broadcastMock).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ kind: 'failed' });
+    if (outcome.kind !== 'failed') return;
+    expect(outcome.error).toContain('ไม่ทราบผลการส่งครั้งแรก');
+    expect(updates.at(-1)).toMatchObject({ status: 'failed' });
+  });
+
+  it('targeted: marker resolvedCount+attempts ถูกเขียนก่อนยิง, checkpoint ล้ม → กู้ด้วย subset เดิมไม่ส่งซ้ำผู้รับเดิม', async () => {
+    // § รอบแรก: marker ก่อนยิงต้องมีทั้ง resolvedCount และ attempts; multicast ถูกเรียกจริง (LINE รับ)
+    const first = dbStub(
+      { id: 'bcrashtm', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' },
+      undefined, false, undefined, undefined,
+      () => { throw new Error('process died before checkpoint'); },
+    );
+    vi.mocked(getDb).mockResolvedValueOnce(first.db as never);
+    multicastMock.mockImplementationOnce(async () => {
+      expect(first.batches[0]).toMatchObject({ attempts: 1, resolvedCount: 1, status: 'pending' });
+      return undefined;
+    });
+
+    await expect(sendBroadcast('bcrashtm')).rejects.toThrow('process died before checkpoint');
+    expect(first.batches[0]).toMatchObject({ status: 'pending', attempts: 1, resolvedCount: 1 });
+    const markerAt = first.batches[0]!.updatedAt as Date;
+    multicastMock.mockClear();
+
+    // § รอบกู้: LINE ตอบ 409 replay → ใช้จำนวนคำขอแรก ไม่ยิงซ้ำผู้รับใหม่
+    const second = dbStub(
+      { id: 'bcrashtm', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' },
+    );
+    second.batches.push({ ...first.batches[0]!, updatedAt: markerAt });
+    vi.mocked(getDb).mockResolvedValueOnce(second.db as never);
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('bcrashtm');
+
+    expect(outcome).toMatchObject({ kind: 'sent', totalRecipients: 1, successCount: 1, failedCount: 0 });
+    // § marker ก่อนยิงในรอบนี้ไม่เขียนซ้ำ (priorAttempts > 0)
+    expect(second.batches[0]).toMatchObject({ status: 'accepted', attempts: 2, resolvedCount: 1 });
+  });
+
+  it('targeted: กู้หลัง marker เกิน 24 ชม. → หยุดส่งและรายงานไม่ทราบผล (ไม่ยิงซ้ำ)', async () => {
+    const { db, batches } = dbStub(
+      { id: 'bcrashtm-old', content: [], target: { kind: 'line_user_ids', ids: ['pk-1'] } },
+      { 'pk-1': 'U1' },
+    );
+    batches.push({
+      id: 'tm-old', broadcastId: 'bcrashtm-old', batchIndex: 0, recipientIds: ['pk-1'], recipientHashes: [hash('U1')], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: 1, nextAttemptAt: null,
+      createdAt: new Date(Date.now() - 30 * 60 * 60 * 1000),
+      updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('bcrashtm-old');
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ kind: 'failed' });
   });
 });
 
