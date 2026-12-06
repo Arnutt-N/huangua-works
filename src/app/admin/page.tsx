@@ -39,7 +39,7 @@ export default async function AdminDashboardPage() {
   const { user: staffUser } = await requireStaff();
   const db = await getDb();
 
-  // § query ต่อไปนี้ไม่ขึ้นแก่กัน — ยิงพร้อมกันเพื่อลดเวลารอฐานข้อมูล
+  // § query ต่อไปนี้ไม่ขึ้นแก่กัน - ยิงพร้อมกันเพื่อลดเวลารอฐานข้อมูล
   //   (เดิม await ทีละตัวหลัง requireStaff ทำให้แดชบอร์ดช้าตามจำนวน round trip)
   const now = new Date();
   const [dailyRows, statusCounts, categoryCounts, deptCounts, slaResult] = await Promise.all([
@@ -95,10 +95,10 @@ export default async function AdminDashboardPage() {
   const totalCases = statusCounts.reduce((sum, r) => sum + Number(r.c), 0);
   const slaBreach = Number(slaResult?.c ?? 0);
 
-  // § คำนวณ KPI values — snapshot มาจาก cron ตามมาตรฐานเดียวกับ live fallback
+  // § คำนวณ KPI values - snapshot มาจาก cron ตามมาตรฐานเดียวกับ live fallback
   // ถ้า snapshot ยังไม่มี (cron ยังไม่รัน) ให้ derive จาก status counts แบบ live
   const liveStats = deriveStatusStats(Object.fromEntries(statusMap), []);
-  // § KPI เรื่องรับทั้งหมด = ยอดทั้งหมดตาม Excel — เก็บใน metadata เพราะคอลัมน์เดิม
+  // § KPI เรื่องรับทั้งหมด = ยอดทั้งหมดตาม Excel - เก็บใน metadata เพราะคอลัมน์เดิม
   // snapshot ใหม่เก็บยอดสะสมแยกจากยอดรายวันในคอลัมน์ (รับ/ปิดรายวันใช้สำหรับกราฟ)
   const snapshotTotalCases = latest ? totalCasesFromSnapshot(latest.metadata) : null;
   const snapshotCounts = latest ? statusCountsFromSnapshot(latest.metadata) : null;
@@ -109,14 +109,14 @@ export default async function AdminDashboardPage() {
   const avgResolutionDays = latest?.avgResolutionDays ?? null;
   const resolutionRate = totalReceived > 0 ? Math.round((totalClosed / totalReceived) * 100) : 0;
 
-  // § trend มาจากยอดรับ/ปิดรายวันที่ cron เก็บตามวันกรุงเทพ — ไม่แต่งจุดจากยอดรวม
+  // § trend มาจากยอดรับ/ปิดรายวันที่ cron เก็บตามวันกรุงเทพ - ไม่แต่งจุดจากยอดรวม
   const trendPoints: DailyTrendPoint[] = [];
 
   if (Array.isArray(dailyRows)) {
     trendPoints.push(
       ...dailyRows
         .filter((r) => r && typeof r.date === 'string' && r.date.length >= 8)
-        // § ข้าม snapshot รุ่นเก่า — คอลัมน์เดิมคือยอดสะสม ไม่ใช่ยอดรายวัน
+        // § ข้าม snapshot รุ่นเก่า - คอลัมน์เดิมคือยอดสะสม ไม่ใช่ยอดรายวัน
         //   ปนเป็นกราฟรายวันได้ทั้งกราฟและอัตราปิด (ข้อ 6)
         .filter((r) => isDailySnapshot(r.metadata))
         .reverse()
@@ -141,11 +141,11 @@ export default async function AdminDashboardPage() {
   const trendSummary = summarizeTrendWindows(trendPoints, bangkokDateKey(now));
   const { recentIntakeVelocity } = trendSummary;
 
-  // § งดเปอร์เซ็นต์เมื่อช่วงข้อมูลขาดหรือฐานเป็นศูนย์ — ไม่มีข้อมูลไม่เท่ากับ 0 เรื่อง (ข้อ dashboard)
+  // § งดเปอร์เซ็นต์เมื่อช่วงข้อมูลขาดหรือฐานเป็นศูนย์ - ไม่มีข้อมูลไม่เท่ากับ 0 เรื่อง (ข้อ dashboard)
   const mom = monthOverMonthChange(trendSummary);
   const momLabel = monthOverMonthLabel(trendSummary);
   const monthOverMonthTrend = {
-    value: mom === null ? '—' : `${mom.pct >= 0 ? '+' : ''}${mom.pct}%`,
+    value: mom === null ? '-' : `${mom.pct >= 0 ? '+' : ''}${mom.pct}%`,
     direction: mom?.direction ?? 'flat' as const,
     label: momLabel,
   };

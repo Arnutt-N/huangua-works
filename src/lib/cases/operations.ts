@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { getDb } from '../db';
 import { firstOrUndefined } from '../db/query-helpers';
-import { cases, caseUpdates, type updateTypeEnum } from '../db/schema';
+import { cases, caseUpdates, users, type updateTypeEnum } from '../db/schema';
 import { generateId } from '../id';
 import { AUDIT_ACTIONS, logAudit, type AuditAction } from '../audit';
 import { CASE_SUPERVISOR_ROLES } from '../auth/roles';
@@ -125,6 +125,27 @@ export async function applyCaseUpdate(
 
       // คืน error จากใน callback (ไม่ throw) — tx commit แบบไม่มีการเขียน และปล่อย lock ทันที
       if (!current) return { ok: false, error: 'ไม่พบเรื่องที่ระบุ' };
+
+      // § F13: ตรวจสถานะเจ้าหน้าที่ภายใน transaction เดียวกับการเขียนเรื่อง — บัญชีที่ถูกปิด
+      // หลังเปิดฟอร์มต้องรับงานไม่ได้ ปฏิเสธก่อนเขียน case/timeline/audit (ไม่ใช่อนุญาตให้เขียนแล้วค่อยรู้)
+      if (patch.kind === 'assignment' && patch.officerId !== null) {
+        const officer = await firstOrUndefined(
+          tx
+            .select({ id: users.id, role: users.role, isActive: users.isActive })
+            .from(users)
+            .where(eq(users.id, patch.officerId))
+            .limit(1)
+        );
+        if (!officer) {
+          return { ok: false, error: 'ไม่พบเจ้าหน้าที่ที่ระบุ' };
+        }
+        if (!officer.isActive || officer.role === 'citizen') {
+          return {
+            ok: false,
+            error: 'บัญชีเจ้าหน้าที่นี้ถูกปิดใช้งานแล้ว — กรุณาเลือกเจ้าหน้าที่อื่น',
+          };
+        }
+      }
 
       const timeline = buildTimeline(patch, current);
       if ('error' in timeline) return { ok: false, error: timeline.error };
