@@ -97,14 +97,17 @@ export function validateEnv(
 
   for (const group of optionalGroups) {
     if (group.name === 'LIFF') {
-      const hasLiff =
-        !!(env.NEXT_PUBLIC_LIFF_ID || env.LINE_LIFF_ID) &&
-        !isPlaceholder(env.NEXT_PUBLIC_LIFF_ID || env.LINE_LIFF_ID || '');
+      // § pair ที่ runtime ใช้จริง: client (src/lib/liff/config.ts) อ่าน NEXT_PUBLIC_LIFF_ID เท่านั้น
+      //   server (src/lib/liff/verify-line-id-token.ts) อ่าน LINE_LOGIN_CHANNEL_ID
+      //   LINE_LIFF_ID คือค่า legacy ของ rich-menu service เท่านั้น
+      const hasClientLiff =
+        !!env.NEXT_PUBLIC_LIFF_ID && !isPlaceholder(env.NEXT_PUBLIC_LIFF_ID);
       const hasChannel =
         !!env.LINE_LOGIN_CHANNEL_ID && !isPlaceholder(env.LINE_LOGIN_CHANNEL_ID);
-      if ((hasLiff && !hasChannel) || (!hasLiff && hasChannel)) {
+      if (hasChannel !== hasClientLiff || (!!env.LINE_LIFF_ID && !isPlaceholder(env.LINE_LIFF_ID) && !hasClientLiff)) {
+        const present = hasClientLiff ? 'NEXT_PUBLIC_LIFF_ID' : hasChannel ? 'LINE_LOGIN_CHANNEL_ID' : 'LINE_LIFF_ID';
         errors.push(
-          `[FAIL] LIFF - config LIFF ครึ่งเดียว (มี ${hasLiff ? 'LIFF ID' : 'LINE_LOGIN_CHANNEL_ID'}) - ต้องระบุทั้ง LIFF ID (NEXT_PUBLIC_LIFF_ID หรือ LINE_LIFF_ID) และ LINE_LOGIN_CHANNEL_ID หรือไม่ตั้งค่าเลย`,
+          `[FAIL] LIFF - config LIFF ครึ่งเดียว (มี ${present}) - ต้องระบุทั้ง NEXT_PUBLIC_LIFF_ID และ LINE_LOGIN_CHANNEL_ID หรือไม่ตั้งค่าเลย`,
         );
       }
       continue;
