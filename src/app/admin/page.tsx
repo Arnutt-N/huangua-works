@@ -23,13 +23,11 @@ import { formatThaiDateLong, THAI_MONTHS_SHORT } from '@/lib/thai-date';
 import {
   bangkokDateKey,
   dailyCountsFromSnapshot,
-  deriveStatusStats,
+  deriveDashboardKpis,
   isDailySnapshot,
-  statusCountsFromSnapshot,
   monthOverMonthChange,
   monthOverMonthLabel,
   summarizeTrendWindows,
-  totalCasesFromSnapshot,
 } from '@/lib/cases/stats';
 
 export const metadata: Metadata = { title: 'แดชบอร์ดเจ้าหน้าที่' };
@@ -95,19 +93,13 @@ export default async function AdminDashboardPage() {
   const totalCases = statusCounts.reduce((sum, r) => sum + Number(r.c), 0);
   const slaBreach = Number(slaResult?.c ?? 0);
 
-  // § คำนวณ KPI values - snapshot มาจาก cron ตามมาตรฐานเดียวกับ live fallback
-  // ถ้า snapshot ยังไม่มี (cron ยังไม่รัน) ให้ derive จาก status counts แบบ live
-  const liveStats = deriveStatusStats(Object.fromEntries(statusMap), []);
-  // § KPI เรื่องรับทั้งหมด = ยอดทั้งหมดตาม Excel - เก็บใน metadata เพราะคอลัมน์เดิม
-  // snapshot ใหม่เก็บยอดสะสมแยกจากยอดรายวันในคอลัมน์ (รับ/ปิดรายวันใช้สำหรับกราฟ)
-  const snapshotTotalCases = latest ? totalCasesFromSnapshot(latest.metadata) : null;
-  const snapshotCounts = latest ? statusCountsFromSnapshot(latest.metadata) : null;
-  const totalReceived =
-    snapshotTotalCases ?? snapshotCounts?.received ?? (latest ? latest.totalReceived : liveStats.totalCases);
-  const totalInProgress = snapshotCounts?.inProgress ?? latest?.totalInProgress ?? liveStats.totalInProgress;
-  const totalClosed = snapshotCounts?.closed ?? latest?.totalClosed ?? liveStats.totalClosed;
+  // § F-010: KPI และกราฟต้องมาจาก dataset เดียวกัน — deriveDashboardKpis ใช้ snapshot รายวันรุ่นปัจจุบันชุดเดียว
+  //   ทั้งชุด หรือ fallback ไป live ชุดเดียว (เดิมการ์ดผสม totalCases/statusCounts ทีละการ์ด)
+  // § KPI เรื่องรับทั้งหมด = ยอดทั้งหมดตาม Excel (metadata.totalCases) ไม่ใช่สถานะ received
+  const liveStatusCounts = Object.fromEntries(statusMap);
+  const kpis = deriveDashboardKpis(latest, liveStatusCounts);
+  const { totalReceived, totalInProgress, totalClosed, resolutionRate } = kpis;
   const avgResolutionDays = latest?.avgResolutionDays ?? null;
-  const resolutionRate = totalReceived > 0 ? Math.round((totalClosed / totalReceived) * 100) : 0;
 
   // § trend มาจากยอดรับ/ปิดรายวันที่ cron เก็บตามวันกรุงเทพ - ไม่แต่งจุดจากยอดรวม
   const trendPoints: DailyTrendPoint[] = [];

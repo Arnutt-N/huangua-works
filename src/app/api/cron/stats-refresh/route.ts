@@ -32,6 +32,8 @@ interface AggregateRow {
   byCategory: Record<string, string | number> | null;
   dailyArrivals: string | number;
   dailyClosures: string | number;
+  /** § F-006: เวลาที่ DB เริ่ม statement — read-time marker ที่ใช้เป็น refreshedAt และ write guard */
+  readMarker: string | Date;
 }
 
 function numberFrom(value: unknown): number {
@@ -46,12 +48,14 @@ export async function GET(req: NextRequest) {
   const db = await getDb();
   // § วันที่ต้องตรงกับเขตเวลากรุงเทพ — new Date().toISOString() ผิดหลัง 17:00 น.
   const today = bangkokDateKey(new Date());
-  // § F10 read-time marker — ต้องอ่าน "ก่อน" aggregate query: งานที่อ่านช้ากว่าห้ามทับ
-  //   ด้วยยอดที่เก่ากว่า (upsertTodaySnapshot ใช้ค่านี้เป็นเงื่อนไขตอนเขียน)
-  const readStartedAt = new Date();
+  // § F-006: read-time marker ต้องมาจาก PostgreSQL ใน statement เดียวกับ aggregate
+  //   เดิมอ่าน new Date() ในแอปก่อนส่ง query — ถ้าคำสั่งค้างใน pool ลำดับอ่านจริงอาจสลับ
+  //   และนาฬิการะหว่าง worker คลาดกันได้ marker นี้จึงต้องเป็นเวลาของ DB (`statement_timestamp()`)
+  //   ที่ทุก worker เห็นตรงกัน ไม่ใช่เวลาที่แอปบันทึก
 
   // § รวมทุก aggregator ใน query เดียวจาก snapshot เดียวกัน: ไม่ transfer description/attachments
   // และไม่ให้ status/duration/group ต่าง database state
+  // § F-006: `readMarker` ถูกอ่านใน statement เดียวกับ aggregate — ใช้ทั้งเป็น refreshedAt และ write guard
   const rows = await db.execute<AggregateRow>(sql`
     WITH status_counts AS (
       SELECT status, count(*)::int AS c FROM cases GROUP BY status
@@ -72,6 +76,7 @@ export async function GET(req: NextRequest) {
     SELECT
       (SELECT coalesce(jsonb_object_agg(status, c), '{}'::jsonb) FROM status_counts) AS statuses,
       (SELECT avg_days FROM durations) AS "avgResolutionDays",
+      statement_timestamp() AS "readMarker",
       (SELECT coalesce(jsonb_object_agg(department_id, c), '{}'::jsonb) FROM dept_counts) AS "byDepartment",
       (SELECT coalesce(jsonb_object_agg(category_id, c), '{}'::jsonb) FROM cat_counts) AS "byCategory",
       (SELECT count(*)::int FROM cases WHERE created_at >= ${today}::date::timestamp - interval '7 hours'
@@ -82,6 +87,8 @@ export async function GET(req: NextRequest) {
   `);
   const row = rows[0];
   if (!row) throw new Error('stats aggregation returned no row');
+  // § F-006: marker มาจาก DB statement เดียวกับ aggregate — ลำดับการอ่านจริงถูกกำหนดโดย order ของ statement
+  const readStartedAt = new Date(row.readMarker);
 
   const countByStatus: Partial<Record<CaseStatus, number>> = {};
   for (const [status, value] of Object.entries(row.statuses ?? {})) {

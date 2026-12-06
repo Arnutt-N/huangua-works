@@ -1,4 +1,5 @@
 import { connect } from 'node:net';
+import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { isStorageConfigured } from '../storage';
 
 /**
@@ -42,20 +43,41 @@ async function probeLine(): Promise<{ status: ConnectionProbeStatus; endpoint: s
 async function probeS3(): Promise<{ status: ConnectionProbeStatus; endpoint: string }> {
   const endpoint = process.env.S3_ENDPOINT ?? '';
   if (!endpoint || !isStorageConfigured()) return { status: 'unknown', endpoint };
+  // § F-008: HEAD แบบไม่เซ็นชื่อแค่พิสูจน์ว่า host ตอบ — ไม่ได้ยืนยัน credentials/bucket ที่แอปใช้จริง
+  //   ต้องใช้ HeadBucket ที่เซ็นชื่อด้วย credential ของแอป: 403 = endpoint ตอบแต่สิทธิ์ไม่พอ (degraded)
   try {
-    // § HEAD แบบไม่เซ็นชื่อพอแยกได้ว่า host ตอบ (S3 ตอบ 403/200) หรือหายไปเลย
-    await fetchWithTimeout(endpoint, { method: 'HEAD' });
+    const s3 = new S3Client({
+      endpoint,
+      region: process.env.S3_REGION ?? 'auto',
+      credentials: {
+        accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
+        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+      },
+      forcePathStyle: true,
+    });
+    await s3.send(
+      new HeadBucketCommand({ Bucket: process.env.S3_BUCKET ?? 'media' }),
+      { abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS) },
+    );
     return { status: 'connected', endpoint };
   } catch {
+    // § แยกความหมาย: ตอบ 4xx/5xx หรือ network ล่ม = degraded (อ่านได้ว่าไม่พร้อม) ไม่ใช่ unknown
     return { status: 'degraded', endpoint };
   }
 }
 
 async function probeSmtp(): Promise<{ status: ConnectionProbeStatus; endpoint: string }> {
   const host = process.env.SMTP_HOST ?? '';
-  const port = Number(process.env.SMTP_PORT ?? 587);
-  const endpoint = host ? `smtp://${host}:${port}` : '';
+  // § F-008: port ต้องเป็นจำนวนเต็ม 1–65535 ก่อนเปิด socket — Number('abc') = NaN ทำให้ net.connect
+  //   reject ด้วย ERR_SOCKET_BAD_PORT และ probe ทั้งชุดล้มแทนที่จะคืนสถานะที่อ่านได้
+  const rawPort = process.env.SMTP_PORT ?? '587';
+  const port = Number(rawPort);
+  const endpoint = host ? `smtp://${host}:${rawPort}` : '';
   if (!host) return { status: 'unknown', endpoint };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    // § invalid config = ยังไม่ได้เชื่อมต่อได้จริง — คืน degraded พร้อม endpoint ที่อ่านได้ ไม่ throw
+    return { status: 'degraded', endpoint };
+  }
   const reachable = await new Promise<boolean>((resolve) => {
     const socket = connect(port, host);
     const done = (value: boolean) => {

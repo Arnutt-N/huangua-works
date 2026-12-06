@@ -42,7 +42,8 @@ const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
       value = [row];
       return obj;
     });
-    for (const m of ['where', 'limit', 'onConflictDoNothing', 'onConflictDoUpdate', 'returning']) {
+    // § F-011: intake ล็อกแถวหมวดด้วย .for('share') — mock ต้องตอบ chain เดิมได้
+    for (const m of ['where', 'limit', 'orderBy', 'for', 'onConflictDoNothing', 'onConflictDoUpdate', 'returning']) {
       obj[m] = vi.fn(() => obj);
     }
     return obj;

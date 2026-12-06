@@ -206,4 +206,19 @@ describe('webhook-events · lease ownership', () => {
     expect(await expireReply('event-1', 'owner-1')).toBe(true);
     expect(await renewLease('event-1', 'owner-1')).toBe(true);
   });
+
+  it('F-007: expireReply เก็บสาเหตุจริง (auth_failed / ambiguous) แทนยุบเป็น expired', async () => {
+    const returning = vi.fn(async () => [{ id: 'event-1' }]);
+    const where = vi.fn(() => ({ returning }));
+    const set = vi.fn(() => ({ where }));
+    hoisted.mockGetDb.mockResolvedValue({ update: vi.fn(() => ({ set })) });
+
+    expect(await expireReply('event-1', 'owner-1', 'auth_failed')).toBe(true);
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'auth_failed' }));
+    expect(await expireReply('event-2', 'owner-1', 'ambiguous')).toBe(true);
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'ambiguous' }));
+    // ค่าเริ่มต้นยังเป็น expired สำหรับ token หมดอายุจริง
+    expect(await expireReply('event-3', 'owner-1')).toBe(true);
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'expired' }));
+  });
 });

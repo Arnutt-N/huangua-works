@@ -127,47 +127,44 @@ export async function toggleUserActive(
     return { error: 'ไม่สามารถระงับบัญชีตัวเองได้' };
   }
 
-  let target;
+  // § F-011: อ่าน-กลับค่า-เขียน-audit ใน transaction เดียวพร้อม row lock — toggle พร้อมกันต้องไม่เสียครั้ง
+  //   และการระงับบัญชีต้องไม่ commit ระหว่างการตรวจสิทธิ์กับ write
   try {
     const db = await getDb();
-    target = await firstOrUndefined(
-      db.select({ id: users.id, isActive: users.isActive, fullName: users.fullName, email: users.email, role: users.role }).from(users).where(eq(users.id, userId)).limit(1),
-    );
-  } catch (err) {
-    console.error('[toggleUserActive] find user failed', err);
-    return { error: 'เกิดข้อผิดพลาดในการตรวจสอบข้อมูลผู้ใช้' };
-  }
+    const outcome = await db.transaction(async (tx) => {
+      const target = await firstOrUndefined(
+        tx
+          .select({ id: users.id, isActive: users.isActive, fullName: users.fullName, email: users.email, role: users.role })
+          .from(users)
+          .where(eq(users.id, userId))
+          .limit(1)
+          .for('update'),
+      );
+      if (!target) return { kind: 'missing' as const };
+      // § head ไม่ระงับ superadmin ได้ (superadmin เท่านั้นที่ระงับ superadmin ได้)
+      if (target.role === 'superadmin' && actor.role !== 'superadmin') {
+        return { kind: 'forbidden' as const };
+      }
 
-  if (!target) {
-    return { error: 'ไม่พบผู้ใช้' };
-  }
-
-  // § head ไม่ระงับ superadmin ได้ (superadmin เท่านั้นที่ระงับ superadmin ได้)
-  if (target.role === 'superadmin' && actor.role !== 'superadmin') {
-    return { error: 'ไม่สามารถระงับผู้ดูแลระบบได้ (ต้องการสิทธิ superadmin)' };
-  }
-
-  const newActive = !target.isActive;
-
-  try {
-    const db = await getDb();
-    // § เขียนข้อมูลผู้ใช้และ audit ใน tx เดียว — audit ล้มต้อง rollback ทั้งก้อน
-    await db.transaction(async (tx) => {
+      const nextActive = !target.isActive;
       await tx
         .update(users)
-        .set({ isActive: newActive, updatedAt: new Date() })
+        .set({ isActive: nextActive, updatedAt: new Date() })
         .where(eq(users.id, userId));
 
       await logAudit({
         userId: actor.id,
-        action: newActive ? AUDIT_ACTIONS.ACTIVATE_USER : AUDIT_ACTIONS.DEACTIVATE_USER,
+        action: nextActive ? AUDIT_ACTIONS.ACTIVATE_USER : AUDIT_ACTIONS.DEACTIVATE_USER,
         resource: 'users',
         resourceId: userId,
         ipAddress,
         userAgent,
         metadata: { fullName: target.fullName, email: target.email, previousState: target.isActive },
       }, tx);
+      return { kind: 'toggled' as const, nextActive };
     });
+    if (outcome.kind === 'missing') return { error: 'ไม่พบผู้ใช้' };
+    if (outcome.kind === 'forbidden') return { error: 'ไม่สามารถระงับผู้ดูแลระบบได้ (ต้องการสิทธิ superadmin)' };
   } catch (err) {
     console.error('[toggleUserActive] failed', err);
     return { error: 'เกิดข้อผิดพลาดในการอัปเดต' };

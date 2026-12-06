@@ -55,7 +55,7 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
     expect(headers[1]?.['X-Line-Retry-Key']).toBe(key);
   });
 
-  it('post endpoint อื่นไม่มี retry key และไม่มี timeout', async () => {
+  it('post endpoint อื่นไม่มี retry key แต่มี timeout ของ reply (F-003)', async () => {
     const fetchMock = mockFetch(() => lineResponse(200));
     const { replyMessage } = await import('./client');
 
@@ -63,7 +63,18 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
 
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect((init.headers as Record<string, string>)['X-Line-Retry-Key']).toBeUndefined();
-    expect(init.signal).toBeUndefined();
+    // § F-003: reply/push ต้องมีเพดานเวลา — ไม่ปล่อย HTTP ค้างครอง drain budget
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('replyMessage รับ timeoutMs กำหนดเองได้', async () => {
+    const fetchMock = mockFetch(() => lineResponse(200));
+    const { replyMessage } = await import('./client');
+
+    await replyMessage('reply-1', [{ type: 'text', text: 'สวัสดี' }], 2500);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
   it('409 พร้อม accepted request id ถือเป็นสำเร็จและระบุว่าเป็นคำขอซ้ำ', async () => {

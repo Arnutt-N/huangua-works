@@ -194,6 +194,7 @@ describe('POST /api/queue', () => {
       }),
       insert: vi.fn().mockReturnValue({ values: mockInsert }),
       update: mockUpdate,
+      transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb)),
     };
     vi.mocked(getDb).mockResolvedValue(mockDb as any);
 
@@ -272,6 +273,34 @@ describe('POST /api/queue', () => {
     expect(data.error).toBe('ข้อมูลไม่ถูกต้อง กรุณาตรวจสอบแล้วลองใหม่');
   });
 
+  it('F-009: audit ล้ม → transaction rollback การจอง (ไม่มี booking ค้าง/ไม่ส่ง notification)', async () => {
+    const mockInsert = vi.fn().mockResolvedValue(undefined);
+    const mockDb = {
+      select: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockImplementation(() => ({
+        limit: vi.fn().mockResolvedValue([]),
+        then: (resolve: (v: unknown) => void) => resolve([{ count: 0 }]),
+      })),
+      insert: vi.fn().mockReturnValue({ values: mockInsert }),
+      update: vi.fn(),
+      // § tx เดียวกัน — audit ที่ throw ต้องทำให้ transaction ล้มทั้งก้อน
+      transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb)),
+    };
+    vi.mocked(getDb).mockResolvedValue(mockDb as any);
+    vi.mocked(logAudit).mockRejectedValueOnce(new Error('audit insert failed'));
+
+    const req = new NextRequest('http://localhost:3000/api/queue', {
+      method: 'POST',
+      body: JSON.stringify(validPayload),
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    await expect(POST(req)).rejects.toThrow('audit insert failed');
+    // ไม่มีการส่ง notification หลัง commit เพราะ commit ไม่เกิด
+    expect(sendQueueBookingConfirmation).not.toHaveBeenCalled();
+  });
+
   it('ยอมรับ submission ปกติเมื่อส่งช้ากว่า MIN_SUBMIT_MS และไม่มี honeypot', async () => {
     const now = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -288,6 +317,7 @@ describe('POST /api/queue', () => {
       }),
       insert: vi.fn().mockReturnValue({ values: mockInsert }),
       update: vi.fn(),
+      transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb)),
     };
     vi.mocked(getDb).mockResolvedValue(mockDb as any);
 

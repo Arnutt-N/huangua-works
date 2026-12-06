@@ -640,7 +640,9 @@ export const queueBookingDateSchema = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'รูปแบบวันที่ไม่ถูกต้อง (YYYY-MM-DD)')
   .refine(
     (v) => {
-      const d = new Date(`${v}T00:00:00`);
+      // § F-012: parse ด้วย Bangkok offset (+07:00) เพื่อให้ toLocalISODate(d) ตรงกับ v
+      // ในทุก timezone ของ worker (TZ=Pacific/Auckland ทำให้ new Date(`${v}T00:00:00`) นับวันเพี้ยน)
+      const d = new Date(`${v}T00:00:00.000+07:00`);
       return !Number.isNaN(d.getTime()) && toLocalISODate(d) === v;
     },
     { message: 'วันที่ไม่ถูกต้อง' },

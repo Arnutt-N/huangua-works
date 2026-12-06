@@ -57,7 +57,7 @@ describe('queueBookingDateSchema', () => {
     }
   });
 
-  it('ปฏิเสธวันที่ไม่มีอยู่จริง (เช่น 30 ก.พ.)', () => {
+  it('ปฏิเสธวันที่ไม่มีอยู่จริง (เช็บ 30 ก.พ.)', () => {
     expect(queueBookingDateSchema.safeParse('2026-02-30').success).toBe(false);
     expect(queueBookingDateSchema.safeParse('2026-13-01').success).toBe(false);
   });
@@ -229,7 +229,8 @@ describe('queueDateRange / isBusinessDay', () => {
   });
 
   it('toLocalISODate คืน YYYY-MM-DD ตามเขตเวลากรุงเทพ', () => {
-    expect(toLocalISODate(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05');
+    // § F-012: construct ด้วย explicit offset ของ Bangkok ไม่ใช่ new Date(y,m,d,23,59) ที่ตีตาม TZ ของ worker
+    expect(toLocalISODate(new Date('2026-01-05T23:59:00+07:00'))).toBe('2026-01-05');
   });
 
   // § ข้อ 7 — timestamp เดียวกันต้องได้วันเดียวกันไม่ว่าเครื่องรันจะอยู่ timezone ไหน

@@ -194,20 +194,35 @@ export async function POST(req: NextRequest) {
 
   const id = generateId();
   try {
-    await db.insert(queueBookings).values({
-      id,
-      fullName,
-      phoneNumber,
-      category,
-      serviceType,
-      note: note || null,
-      villageId: villageId || null,
-      bookingDate,
-      slot,
-      status: 'booked',
-      lineUserIdHash,
-      lineUserIdEnc,
-      lineNotificationStatus: lineUserIdEnc ? 'pending' : null,
+    // § F-009: booking insert + audit ต้อง commit พร้อมกัน — audit ล้มแล้ว booking/โควตาต้องไม่ค้าง
+    //   notification dispatch ยังอยู่นอก transaction (หลัง commit) ตาม F-009/F-014
+    await db.transaction(async (tx) => {
+      await tx.insert(queueBookings).values({
+        id,
+        fullName,
+        phoneNumber,
+        category,
+        serviceType,
+        note: note || null,
+        villageId: villageId || null,
+        bookingDate,
+        slot,
+        status: 'booked',
+        lineUserIdHash,
+        lineUserIdEnc,
+        lineNotificationStatus: lineUserIdEnc ? 'pending' : null,
+      });
+      await logAudit(
+        {
+          action: AUDIT_ACTIONS.QUEUE_BOOKING_CREATE,
+          resource: 'queue_bookings',
+          resourceId: id,
+          ipAddress: ip,
+          userAgent: req.headers.get('user-agent') || undefined,
+          metadata: { bookingDate, slot, category, serviceType, hasLineNotify: !!lineUserIdEnc },
+        },
+        tx,
+      );
     });
   } catch (error) {
     // § ชน unique index (อีกคนจองช่วงเดียวกันพร้อมกัน) → 409 ข้อความเดียวกับ pre-check
@@ -262,18 +277,6 @@ export async function POST(req: NextRequest) {
     villageName,
     note: note || null,
   }).catch((err) => console.warn('[queue-api] staff notification dispatch failed', err));
-
-  await logAudit(
-    {
-      action: AUDIT_ACTIONS.QUEUE_BOOKING_CREATE,
-      resource: 'queue_bookings',
-      resourceId: id,
-      ipAddress: ip,
-      userAgent: req.headers.get('user-agent') || undefined,
-      metadata: { bookingDate, slot, category, serviceType, hasLineNotify: !!lineUserIdEnc },
-    },
-    db,
-  );
 
   return NextResponse.json(
     {

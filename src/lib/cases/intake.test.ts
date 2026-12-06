@@ -96,6 +96,8 @@ const { mockState, mockDb } = vi.hoisted(() => {
       }),
       limit: vi.fn(() => obj),
       orderBy: vi.fn(() => obj),
+      // § F-011: intake ใช้ .for('share') ล็อกแถวหมวด — mock ต้องตอบ chain เดิมได้
+      for: vi.fn(() => obj),
     };
     return obj;
   }

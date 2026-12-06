@@ -129,12 +129,14 @@ export async function applyCaseUpdate(
       // § F13: ตรวจสถานะเจ้าหน้าที่ภายใน transaction เดียวกับการเขียนเรื่อง — บัญชีที่ถูกปิด
       // หลังเปิดฟอร์มต้องรับงานไม่ได้ ปฏิเสธก่อนเขียน case/timeline/audit (ไม่ใช่อนุญาตให้เขียนแล้วค่อยรู้)
       if (patch.kind === 'assignment' && patch.officerId !== null) {
+        // § F-011: FOR SHARE กันบัญชีถูกระงับ (UPDATE) commit ระหว่างตรวจ isActive กับบันทึกการมอบหมาย
         const officer = await firstOrUndefined(
           tx
             .select({ id: users.id, role: users.role, isActive: users.isActive })
             .from(users)
             .where(eq(users.id, patch.officerId))
             .limit(1)
+            .for('share')
         );
         if (!officer) {
           return { ok: false, error: 'ไม่พบเจ้าหน้าที่ที่ระบุ' };

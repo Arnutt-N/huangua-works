@@ -207,25 +207,32 @@ export async function toggleActive(
     const db = await getDb();
     const table = kind === 'department' ? departments : categories;
 
-    const row = await firstOrUndefined(
-      db.select({ isActive: table.isActive, name: table.name }).from(table).where(eq(table.id, id)).limit(1),
-    );
-    if (!row) return { error: 'ไม่พบข้อมูลที่ระบุ' };
+    // § F-011: อ่าน-กลับค่า-เขียน-audit ใน transaction เดียวพร้อม row lock — เดิมอ่านนอก tx
+    //   ทำให้ toggle พร้อมกันเสียหนึ่งครั้ง หรือ audit ล้มแล้วสถานะเปลี่ยนไปแล้ว
+    const outcome = await db.transaction(async (tx) => {
+      const row = await firstOrUndefined(
+        tx.select({ isActive: table.isActive, name: table.name }).from(table).where(eq(table.id, id)).limit(1).for('update'),
+      );
+      if (!row) return null;
 
-    next = !row.isActive;
-    await db.update(table).set({ isActive: next }).where(eq(table.id, id));
+      const nextActive = !row.isActive;
+      await tx.update(table).set({ isActive: nextActive }).where(eq(table.id, id));
 
-    await logAudit({
-      userId: actor.id,
-      action: next
-        ? (kind === 'department' ? AUDIT_ACTIONS.DEPARTMENT_ACTIVATE : AUDIT_ACTIONS.CATEGORY_ACTIVATE)
-        : (kind === 'department' ? AUDIT_ACTIONS.DEPARTMENT_DEACTIVATE : AUDIT_ACTIONS.CATEGORY_DEACTIVATE),
-      resource: kind === 'department' ? 'departments' : 'categories',
-      resourceId: id,
-      ipAddress,
-      userAgent,
-      metadata: { name: row.name },
+      await logAudit({
+        userId: actor.id,
+        action: nextActive
+          ? (kind === 'department' ? AUDIT_ACTIONS.DEPARTMENT_ACTIVATE : AUDIT_ACTIONS.CATEGORY_ACTIVATE)
+          : (kind === 'department' ? AUDIT_ACTIONS.DEPARTMENT_DEACTIVATE : AUDIT_ACTIONS.CATEGORY_DEACTIVATE),
+        resource: kind === 'department' ? 'departments' : 'categories',
+        resourceId: id,
+        ipAddress,
+        userAgent,
+        metadata: { name: row.name },
+      }, tx);
+      return nextActive;
     });
+    if (outcome === null) return { error: 'ไม่พบข้อมูลที่ระบุ' };
+    next = outcome;
   } catch (err) {
     console.error('[master-data] toggle failed', err);
     return { error: 'สลับสถานะไม่สำเร็จ กรุณาลองใหม่' };

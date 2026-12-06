@@ -334,9 +334,11 @@ async function deliverPreparedBatches(
   batches: BatchRow[],
   target: BroadcastTarget,
 ): Promise<SendBroadcastOutcome> {
-  const now = new Date();
   let firstError: string | null = null;
   const acceptedIds = new Set(batches.filter((b) => b.status === 'accepted').map((b) => b.id));
+  // § F-004: batch ที่จบแบบ failed แล้วถูกเก็บสถานะไว้ใน DB — รอบถัดไปต้องไม่ส่งซ้ำและยังรายงานเหตุผลครบ
+  const rejected: BatchRow[] = batches.filter((b) => b.status === 'failed');
+  firstError = rejected.find((b) => b.lastError)?.lastError ?? null;
   // § จำนวนผู้รับที่ LINE รับจริงต่อชุด — ห้ามนับ recipientHashes เป็นจำนวนส่ง
   const resolvedCountById = new Map<string, number>();
   let legacyEstimated = false;
@@ -351,7 +353,6 @@ async function deliverPreparedBatches(
     }
   }
   const attemptsById = new Map<string, number>();
-  const rejected: BatchRow[] = [];
   const databaseOperation = async <T>(operation: () => PromiseLike<T>): Promise<T> => {
     try {
       return await operation();
@@ -366,7 +367,10 @@ async function deliverPreparedBatches(
   };
 
   for (const batch of batches) {
-    if (acceptedIds.has(batch.id)) continue;
+    // § F-004: ข้ามทุก batch ที่จบแล้ว (accepted/failed) — ส่งซ้ำเฉพาะ pending เท่านั้น
+    if (acceptedIds.has(batch.id) || batch.status !== 'pending') continue;
+    // § F-001: อ่านนาฬิกาใหม่ทุก batch — now ที่ snapshot ก่อนวนloop อาจเก่าเมื่อถึงชุดท้าย
+    const now = new Date();
     if (batch.nextAttemptAt && batch.nextAttemptAt > now) {
       // § พบ deadline ในอนาคต — กำหนดตาราง parent + ปล่อย lease เฉพาะเมื่อยังเป็น owner
       const moved = await db
@@ -381,10 +385,12 @@ async function deliverPreparedBatches(
     // § snapshot ต่อรอบ — อย่าอ่าน batch.attempts ซ้ำหลังเขียน marker (บาง client เขียนคืนวัตถุเดียวกัน)
     const priorAttempts = batch.attempts;
     // § หลักฐานว่าอาจมีคำขอแรกออกไปแล้ว: attempts ที่บันทึกก่อนยิง หรือ resolvedCount ที่ marker ตรึงไว้
-    //   เวลาอ้างอิงคือ updatedAt ของ marker (ไม่ใช่ createdAt ของแถว) — LINE กัน dedup 24 ชม. นับจากคำขอแรก
+    //   เวลาอ้างอิงคือ firstAttemptAt (fallback createdAt สำหรณ legacy) — LINE กัน dedup 24 ชม. นับจากคำขอแรก
     //   ถ้าเลย TTL ไปแล้ว replay จะไม่ถูก dedup จึงต้องหยุดและรายงานว่าไม่ทราบผล แทนการยิงซ้ำ
     const hasSendEvidence = priorAttempts > 0 || (batch.resolvedCount !== null && batch.resolvedCount > 0);
-    const firstSendAt = hasSendEvidence && batch.updatedAt instanceof Date ? batch.updatedAt : batch.createdAt;
+    // § F-001: ใช้ firstAttemptAt (เวลาที่เขียน marker ก่อนยิง) ไม่ใช้ updatedAt ของแถว
+    //   ในรอบถัดไป updatedAt อาจเอาข้อมูลของ defer/failed/accepted เป็นหลังคำขอแรก
+    const firstSendAt = hasSendEvidence ? batch.firstAttemptAt ?? batch.createdAt : batch.createdAt;
     let result: { ok: true; send: SendResult; sentCount: number; unresolved: string[] } | { ok: false; error: BroadcastSendError } | { deferred: BroadcastDeferredError };
     try {
       if (hasSendEvidence && firstSendAt instanceof Date && now.getTime() - firstSendAt.getTime() > RETRY_KEY_TTL_MS) {
@@ -393,8 +399,9 @@ async function deliverPreparedBatches(
       } else if (batch.recipientIds === null) {
         if (priorAttempts === 0) {
           // § marker ก่อนยิง (F3) — crash หลัง LINE รับแต่ก่อน checkpoint ต้องเหลือ attempts > 0 ให้รอบกู้เห็น
+          // § F-001: firstAttemptAt เขียนครั้งเดียวตรงนี้ — TTL ของ retry key นับจากเวลานี้เท่านั้น
           const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
-            tx.update(chatBroadcastBatches).set({ attempts: 1, updatedAt: new Date() })
+            tx.update(chatBroadcastBatches).set({ attempts: 1, firstAttemptAt: new Date(), updatedAt: new Date() })
               .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')))));
           if (!recorded.owned) return { kind: 'skipped-not-claimable' };
         }
@@ -431,19 +438,34 @@ async function deliverPreparedBatches(
         //   ที่ LINE รับไปแล้วต้องไม่ถูกนับเป็นล้มเหลวเพียงเพราะผู้รับนอกรายชื่อหายไป
         //   ชุดเปลี่ยนเมื่อ (ก) ผู้รับที่ resolve ได้มี hash ไม่ตรงตำแหน่งเดิม หรือ (ข) จำนวนไม่เท่าคำขอแรก
         //   (ข) กันกรณีคำขอแรกกันไว้ subset หนึ่งแล้วรอบนี้ resolve ได้เพิ่ม — การเดาชุดย่อยซ้ำเสี่ยงส่งไม่ตรง key
+        // § F-005: มี fingerprint ของชุดที่ส่งจริงเมื่อไร ต้องเทียบเป๊ะทั้งตำแหน่งและค่า — จำนวนเท่ากันแต่คนละคนต้องไม่ผ่าน
+        //   (legacy ที่ fingerprint null + evidence = fail closed; ส่งครั้งแรกยังไม่มี fingerprint จึงไม่ตรวจ)
         const retryMembershipChanged = priorRequestCount !== null && rawIds.length !== priorRequestCount;
+        const fingerprintMismatch = priorRequestCount !== null
+          && (batch.resolvedFingerprint
+            ? batch.resolvedFingerprint.length !== rawIds.length
+              || rawIds.some((raw, i) => recipientHash(raw) !== batch.resolvedFingerprint![i])
+            : true); // § legacy ที่มี evidence แต่ไม่มี fingerprint = พิสูจน์ชุดเดิมไม่ได้ → fail closed
         if (rawIds.length === 0) {
           // § ไม่มีผู้รับที่ resolve ได้ — multicast(to: []) ได้ 400 และไม่มีใครได้ข้อความ
           result = { ok: false, error: new BroadcastSendError(new Error(UNRESOLVED_AT_SEND_ERROR), 0) };
-        } else if (membershipChanged || retryMembershipChanged) {
+        } else if (membershipChanged || retryMembershipChanged || fingerprintMismatch) {
           result = { ok: false, error: new BroadcastSendError(new Error(MEMBERSHIP_CHANGED_ERROR), 0) };
         } else {
           // § marker ก่อนยิง (F3): ครั้งแรกเขียน resolvedCount + attempts=1 พร้อมกัน — ถ้า LINE รับแต่ตอบกลับไม่ถึง
           //   รอบ retry ที่ได้ 409 ใช้จำนวนของคำขอแรก และรอบกู้ที่ attempts > 0 ใช้เวลาของ marker ตัดสิน TTL
           if (priorRequestCount === null || priorAttempts === 0) {
+            // § F-001: firstAttemptAt เขียนครั้งเดียวพร้อม marker — ห้ามทับด้วย updatedAt ของรอบหลัง
+            // § F-005: resolvedFingerprint = hash ของ raw id ที่ส่งจริงตามตำแหน่ง — รอบกู้ต้องเทียบทุกตำแหน่ง
             const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
               tx.update(chatBroadcastBatches)
-                .set({ resolvedCount: priorRequestCount ?? rawIds.length, attempts: priorAttempts + 1, updatedAt: new Date() })
+                .set({
+                  resolvedCount: priorRequestCount ?? rawIds.length,
+                  attempts: priorAttempts + 1,
+                  firstAttemptAt: new Date(),
+                  resolvedFingerprint: rawIds.map((raw) => recipientHash(raw)),
+                  updatedAt: new Date(),
+                })
                 .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')))));
             if (!recorded.owned) return { kind: 'skipped-not-claimable' };
           }
@@ -510,9 +532,14 @@ async function deliverPreparedBatches(
     firstError ??= error;
     // § priorAttempts ไม่ใช่ batch.attempts — marker ก่อนยิงเขียน attempts ไปแล้ว (ไม่นับซ้ำ)
     const totalAttempts = priorAttempts + result.error.attempts;
-    const failedWrite = await writeAsOwner(db, id, owner, (tx) =>
-      tx.update(chatBroadcastBatches).set({ attempts: totalAttempts, lastError: error.slice(0, 500), updatedAt: new Date() })
-        .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending'))));
+    // § F-004: สถานะ terminal ของ batch เขียนภายใต้ lease พร้อมเหตุผลผู้รับที่ล้ม — รอบถัดไปข้ามแถวนี้
+    //   และยอดสรุปอ่านจากสถานะที่บันทึกไว้ ไม่ใช่หน่วยความจำของรอบนี้
+    const failedWrite = await writeAsOwner(db, id, owner, async (tx) => {
+      await tx.update(chatBroadcastBatches)
+        .set({ status: 'failed', attempts: totalAttempts, lastError: error.slice(0, 500), nextAttemptAt: null, updatedAt: new Date() })
+        .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')));
+      await recordFailedRecipients(tx, id, batch.recipientHashes, Math.max(1, totalAttempts), error);
+    });
     if (!failedWrite.owned) return { kind: 'skipped-not-claimable' };
     attemptsById.set(batch.id, totalAttempts);
     rejected.push({ ...batch, lastError: error.slice(0, 500) });
@@ -550,9 +577,7 @@ async function deliverPreparedBatches(
       const outcome = await markFailed(tx, id, firstError ?? 'ส่งบางชุดไม่สำเร็จ', { total, success, failed }, owner);
       // § เขียนเฉพาะผู้ชนะ lease — คนที่ถูก requeue ต้องไม่ทับผลของ worker ใหม่
       if (outcome.kind === 'failed') {
-        for (const batch of rejected) {
-          await recordFailedRecipients(tx, id, batch.recipientHashes, Math.max(1, attemptsById.get(batch.id) ?? 1), batch.lastError ?? firstError ?? 'unknown');
-        }
+        // § F-004: เหตุผลของ batch ที่ล้มถูกบันทึกตอนเขียนสถานะ failed แล้ว — ที่นี่เหลือกลุ่มที่ unresolved ก่อนถึงชุด
         for (const g of failedGroups) await recordFailedRecipients(tx, id, g.hashes, g.attempts, g.error);
       }
       return outcome;

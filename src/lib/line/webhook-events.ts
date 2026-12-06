@@ -10,7 +10,8 @@ import type { LineOutgoingMessage, LineWebhookEvent } from './types';
 // follow/unfollow/postback ที่ไม่มี id เดียวใช้ hash ของ payload แทน (กัน redelivery)
 
 export type WebhookEventStatus = 'pending' | 'processing' | 'done' | 'failed';
-export type ReplyState = 'pending' | 'none' | 'expired';
+/** § F-007: แยกสาเหตุ reply ที่ส่งไม่ได้ เพื่อให้เห็นหลังจบรอบ — 'auth_failed'=401/403, 'ambiguous'=ใช้ token ไปแล้วแต่ยืนยันไม่ได้ */
+export type ReplyState = 'pending' | 'none' | 'expired' | 'auth_failed' | 'ambiguous';
 
 // § หลัง done/failed terminal ไม่เก็บ payload ซ้ำ — ใช้โครงสร้างเดิมเพื่อให้ row อ่านแล้วไม่ parse พัง
 const CLEARED_PAYLOAD = { type: 'unfollow', timestamp: 0, source: { type: 'user', userId: '' } } as unknown as Record<string, unknown>;
@@ -311,14 +312,22 @@ export async function markFailed(id: string, attempts: number, owner: string): P
   return rows.length > 0;
 }
 
-/** § หมดอายุ reply token หรือส่งไม่ได้ถาวร → terminal ไม่ให้ cron รี retry token เดิมไม่จบ */
-export async function expireReply(id: string, owner: string): Promise<boolean> {
+/**
+ * § หมดอายุ reply token หรือส่งไม่ได้ถาวร → terminal ไม่ให้ cron รี retry token เดิมไม่จบ
+ * § F-007: เก็บสาเหตุจริง (auth_failed / ambiguous / expired) แทนยุบรวมเป็น 'expired' —
+ *   เจ้าหน้าที่ต้องแยกได้ว่าปัญหาคือสิทธิ์ช่องทาง, คำขอซ้ำ, หรือ token หมดอายุ หลัง log หมดอายุ
+ */
+export async function expireReply(
+  id: string,
+  owner: string,
+  replyState: Extract<ReplyState, 'expired' | 'auth_failed' | 'ambiguous'> = 'expired',
+): Promise<boolean> {
   const db = await getDb();
   const rows = await db
     .update(lineWebhookEvents)
     .set({
       status: 'failed',
-      replyState: 'expired',
+      replyState,
       pendingReplies: null,
       payload: CLEARED_PAYLOAD,
       replyToken: null,

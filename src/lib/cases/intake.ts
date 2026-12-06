@@ -117,8 +117,10 @@ export async function createCaseInTx(db: DbOrTx, input: CaseIntakeInput): Promis
     }
   }
 
+  // § F-011: lock แถวหมวดด้วย FOR SHARE ระหว่างตรวจ isActive — คำสั่งปิดหมวด (UPDATE) จะรอ
+  //   จน transaction นี้จบ มิฉะนั้นการปิดอาจ commit หลังผ่านการตรวจแต่ก่อนบันทึกเรื่อง
   const category = await firstOrUndefined(
-    db.select().from(categories).where(eq(categories.id, input.categoryId)).limit(1)
+    db.select().from(categories).where(eq(categories.id, input.categoryId)).limit(1).for('share')
   );
   // § F6: หมวดที่ปิดแล้วไม่รับเรื่อง — รายการสาธารณะและตัวเลือก LINE กรองเฉพาะเปิด
   //   แต่ทางรับเรื่องนี้ค้นด้วย ID เดิม (ฟอร์มเว็บที่ค้าง / state บอทที่ค้าง) จึงต้องปิดด่าน
