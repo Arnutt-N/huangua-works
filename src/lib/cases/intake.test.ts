@@ -28,6 +28,8 @@ const { mockState, mockDb } = vi.hoisted(() => {
     userLookupEmails: [] as string[],
     insertedUsers: [] as Array<Record<string, unknown>>,
     insertedCases: [] as Array<Record<string, unknown>>,
+    /** § F6 — แถว categories ที่ SELECT จะคืน (null = ไม่พบหมวด) */
+    category: null as { id: string; name: string; isActive: boolean; estimatedDays: number; defaultDepartmentId: string | null } | null,
   };
 
   const mockCategory = {
@@ -37,6 +39,7 @@ const { mockState, mockDb } = vi.hoisted(() => {
     estimatedDays: 7,
     defaultDepartmentId: null,
   };
+  mockState.category = mockCategory;
 
   /** เดิน SQL condition ของ drizzle เก็บค่า string ที่ถูก bind เป็น parameter */
   function collectBoundValues(node: unknown, seen = new WeakSet<object>()): string[] {
@@ -59,7 +62,8 @@ const { mockState, mockDb } = vi.hoisted(() => {
   }
 
   function rowsFor(tableName: string): unknown[] {
-    if (tableName === 'categories') return [mockCategory];
+    // § F6 — categories มาจาก mockState เพื่อทดสอบหมวดที่ถูกปิดระหว่างฟอร์มค้าง
+    if (tableName === 'categories') return mockState.category ? [mockState.category] : [];
     if (tableName === 'cases') {
       // ตอบว่าชนตามจำนวนที่ตั้งไว้ แล้วหลังจากนั้นตอบว่าว่าง
       if (mockState.collisionsRemaining > 0) {
@@ -187,6 +191,7 @@ beforeEach(() => {
   mockState.userLookupEmails = [];
   mockState.insertedUsers = [];
   mockState.insertedCases = [];
+  mockState.category = { id: 'cat-road', name: 'ถนน-ทางเท้า', isActive: true, estimatedDays: 7, defaultDepartmentId: null };
 });
 
 describe('createCase · ลูปกันชนของ trackingCode', () => {
@@ -379,5 +384,41 @@ describe('createCase · duplicate ต้องตัดสินก่อนส�
     expect(result).toMatchObject({ ok: false, errorCode: 'duplicate' });
     expect(mockState.insertedUsers).toHaveLength(0);
     expect(mockState.insertedCases).toHaveLength(0);
+  });
+});
+
+/**
+ * § F6 — ฟอร์มเปิดค้างไว้แล้วเจ้าหน้าที่ปิดหมวดระหว่างนั้น: ทางรับเรื่องร่วม
+ * (createCaseInTx ที่ web / LINE บอท / LIFF ใช้ทั้งหมด) ต้องปฏิเสธ ไม่ใช่รับเข้า
+ * หมวดที่ปิดแล้ว — รายการสาธารณะ/LINE กรองเฉพาะ isActive แต่ lookup ด้วย ID เดิมไม่กรอง
+ */
+describe('createCase · หมวดที่ปิดระหว่างฟอร์มค้าง (F6)', () => {
+  it('หมวดถูกปิด (isActive=false) → invalid_category + ข้อความให้เลือกหมวดใหม่ และไม่เขียน DB', async () => {
+    mockState.category = { id: 'cat-road', name: 'ถนน-ทางเท้า', isActive: false, estimatedDays: 7, defaultDepartmentId: null };
+
+    const result = await createCase(webInput());
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorCode).toBe('invalid_category');
+    expect(result.error).toContain('เลือกหมวดใหม่');
+    expect(mockState.insertedCases).toHaveLength(0);
+  });
+
+  it('ใช้ด่านเดียวกันทุกช่องทาง — line และ liff (channel line) ก็ถูกปฏิเสธ', async () => {
+    mockState.category = { id: 'cat-road', name: 'ถนน-ทางเท้า', isActive: false, estimatedDays: 7, defaultDepartmentId: null };
+    const lineResult = await createCase({ ...webInput(), channel: 'line', lineUserId: 'U-closed' });
+    const liffResult = await createCase({ ...webInput(), channel: 'line', origin: 'liff', lineUserId: 'U-closed-liff' });
+
+    for (const result of [lineResult, liffResult]) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_category' });
+    }
+    expect(mockState.insertedCases).toHaveLength(0);
+  });
+
+  it('หมวดที่ยังเปิดอยู่ยังรับเรื่องได้ตามเดิม', async () => {
+    const result = await createCase(webInput());
+    expect(result.ok).toBe(true);
+    expect(mockState.insertedCases).toHaveLength(1);
   });
 });

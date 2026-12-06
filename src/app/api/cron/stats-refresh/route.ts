@@ -9,6 +9,7 @@ import { caseStatsDaily } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import { requireCron } from '@/lib/cron-auth';
+import { upsertTodaySnapshot } from '@/lib/cases/stats-snapshot';
 import {
   BANGKOK_DAY_VERSION,
   TREND_COMPARISON_DAYS,
@@ -45,6 +46,9 @@ export async function GET(req: NextRequest) {
   const db = await getDb();
   // § วันที่ต้องตรงกับเขตเวลากรุงเทพ — new Date().toISOString() ผิดหลัง 17:00 น.
   const today = bangkokDateKey(new Date());
+  // § F10 read-time marker — ต้องอ่าน "ก่อน" aggregate query: งานที่อ่านช้ากว่าห้ามทับ
+  //   ด้วยยอดที่เก่ากว่า (upsertTodaySnapshot ใช้ค่านี้เป็นเงื่อนไขตอนเขียน)
+  const readStartedAt = new Date();
 
   // § รวมทุก aggregator ใน query เดียวจาก snapshot เดียวกัน: ไม่ transfer description/attachments
   // และไม่ให้ status/duration/group ต่าง database state
@@ -94,7 +98,8 @@ export async function GET(req: NextRequest) {
     Object.fromEntries(Object.entries(value ?? {}).map(([key, n]) => [key, numberFrom(n)]));
 
   const metadata = {
-    refreshedAt: new Date().toISOString(),
+    // § F10 ใช้เวลาเริ่มอ่าน ไม่ใช่เวลาที่เขียน — refreshedAt จึงบอกอายุข้อมูลจริงของ snapshot
+    refreshedAt: readStartedAt.toISOString(),
     totalCases,
     // § ตรึง version นิยามขอบวัน Bangkok — isDailySnapshot ปฏิเสธ snapshot รุ่นก่อน #243 (ข้อ 8)
     dayVersion: BANGKOK_DAY_VERSION,
@@ -108,33 +113,18 @@ export async function GET(req: NextRequest) {
   };
 
   // § atomic upsert — สอง cron ที่ทับกันต้องจบที่แถวเดียวโดยไม่ unique violation
-  await db
-    .insert(caseStatsDaily)
-    .values({
-      id: generateId(),
-      date: today,
-      totalReceived: dailyArrivals,
-      totalClosed: dailyClosures,
-      totalRejected: rejectedCount,
-      totalInProgress: inProgressCount,
-      avgResolutionDays,
-      byDepartment: toCounts(row.byDepartment),
-      byCategory: toCounts(row.byCategory),
-      metadata,
-    })
-    .onConflictDoUpdate({
-      target: caseStatsDaily.date,
-      set: {
-        totalReceived: dailyArrivals,
-        totalClosed: dailyClosures,
-        totalRejected: rejectedCount,
-        totalInProgress: inProgressCount,
-        avgResolutionDays,
-        byDepartment: toCounts(row.byDepartment),
-        byCategory: toCounts(row.byCategory),
-        metadata,
-      },
-    });
+  // § F10 เงื่อนไข setWhere: งานที่อ่าน aggregate ก่อน (readStartedAt เก่ากว่า) จะไม่เขียนทับ
+  //   snapshot ที่ refreshedAt ใหม่กว่า — กันยอดเก่าเขียนทับยอดใหม่พร้อมเวลาที่ดูสดกว่า
+  await upsertTodaySnapshot(db, today, readStartedAt, {
+    totalReceived: dailyArrivals,
+    totalClosed: dailyClosures,
+    totalRejected: rejectedCount,
+    totalInProgress: inProgressCount,
+    avgResolutionDays,
+    byDepartment: toCounts(row.byDepartment),
+    byCategory: toCounts(row.byCategory),
+    metadata,
+  });
 
   // § ปิดยอดย้อนหลังในช่วง RECONCILE_DAYS วัน — ซ่อมวันที่มีเคสเข้า/ปิดหลังรอบเช้า
   //   รวมถึงวันที่ cron ขาดหรือแถวเป็นรุ่นเก่า โดยคงค่า aggregate เดิมที่ย้อนคำนวณไม่ได้ (ข้อ 11)

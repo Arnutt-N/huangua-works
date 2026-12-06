@@ -223,6 +223,18 @@ async function submitConfirm(
       replies: [{ type: 'text', text: `✅ ส่งเรื่องเรียบร้อยแล้ว!\n\nเลขติดตาม: ${submission.trackingCode}\n\nพิมพ์ "ติดตาม ${submission.trackingCode}" เพื่อตรวจสอบสถานะได้ตลอด 24 ชม.` }],
     };
   }
+  // § F6: หมวดถูกปิดระหว่าง state ค้าง (เริ่มโฟลวตอนยังเปิด) — createCaseInTx ปฏิเสธ
+  //   คืนเมนูหมวดที่เปิดอยู่จริงแล้วให้เริ่มหมวดใหม่ แทนการ error ทั้งโฟลว
+  if (submission.invalidCategory) {
+    const { state: fresh, reply } = await startCaseFlow(db);
+    return {
+      state: fresh,
+      replies: [
+        { type: 'text', text: 'หมวดที่เลือกถูกปิดรับเรื่องแล้ว กรุณาเลือกหมวดใหม่จากรายการด้านล่าง' },
+        reply,
+      ],
+    };
+  }
   // § dedup duplicate — channel 'line' พิสูจน์เจ้าของได้ createCase จึงคืน
   // trackingCode ของเรื่องเดิมให้ผู้ใช้กลับไปติดตามเองได้ (review PR #74)
   if (submission.duplicateTrackingCode) {
@@ -270,7 +282,7 @@ async function resolveCategory(db: DbOrTx, input: string): Promise<{ id: string;
  */
 type LineSubmission =
   | { ok: true; trackingCode: string }
-  | { ok: false; duplicateTrackingCode?: string; message: string };
+  | { ok: false; invalidCategory?: boolean; duplicateTrackingCode?: string; message: string };
 
 async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: string): Promise<LineSubmission> {
   if (!state.categoryId) {
@@ -288,6 +300,11 @@ async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: stri
 
   if (result.ok) {
     return { ok: true, trackingCode: result.trackingCode };
+  }
+
+  if (result.errorCode === 'invalid_category') {
+    // § F6: หมวดปิดระหว่าง state ค้าง — ให้ caller (submitConfirm) คืนเมนูหมวดใหม่
+    return { ok: false, invalidCategory: true, message: result.error };
   }
 
   if (result.errorCode === 'duplicate') {
