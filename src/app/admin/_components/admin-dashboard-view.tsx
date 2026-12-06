@@ -130,7 +130,7 @@ export function AdminDashboardView({
       {/* BAND 4: โดนัทเต็มแถว เพื่อให้วงกับรายการอยู่ข้างกันเมื่อการ์ดถึง @3xl */}
       <StatusDonutChart items={statusBreakdown} />
 
-      {/* BAND 5: หมวดเรื่องคู่กับหน่วยงาน — คนละมิติกับสถานะ */}
+      {/* BAND 5: หมวดเรื่องคู่กับหน่วยงาน - คนละมิติกับสถานะ */}
       <div className="grid gap-6 lg:grid-cols-2">
         <CategoryRankedChart categories={categoryBreakdown} />
         <DepartmentAttributionTable departments={departmentBreakdown} />

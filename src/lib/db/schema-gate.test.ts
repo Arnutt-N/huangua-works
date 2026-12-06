@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   EXPECTATIONS,
+  RECONCILE_MARKER,
   TARGET_SCHEMA,
   evaluateSchema,
+  isLedgerReconcileProblem,
   journalOrderViolations,
   type Catalog,
   type CatalogColumn,
@@ -24,10 +26,20 @@ function healthy(): Catalog {
   );
   return {
     columns,
-    indexes: [{
-      schema: TARGET_SCHEMA, table: 'case_notifications', name: 'case_notifications_due_idx',
-      definition: 'CREATE INDEX case_notifications_due_idx ON public.case_notifications USING btree (status, next_attempt_at)',
-    }],
+    indexes: [
+      {
+        schema: TARGET_SCHEMA, table: 'case_notifications', name: 'case_notifications_due_idx',
+        definition: 'CREATE INDEX case_notifications_due_idx ON public.case_notifications USING btree (status, next_attempt_at)',
+      },
+      {
+        schema: TARGET_SCHEMA, table: 'cases', name: 'cases_closed_at_closed_idx',
+        definition: 'CREATE INDEX cases_closed_at_closed_idx ON public.cases USING btree (closed_at) WHERE ((status = \'closed\'::case_status) AND closed_at IS NOT NULL)',
+      },
+      {
+        schema: TARGET_SCHEMA, table: 'cases', name: 'cases_due_date_idx',
+        definition: 'CREATE INDEX cases_due_date_idx ON public.cases USING btree (due_date) WHERE (due_date IS NOT NULL)',
+      },
+    ],
     constraints: [{
       schema: TARGET_SCHEMA, table: 'line_webhook_events', name: 'line_webhook_events_reply_state_check',
       definition: "CHECK ((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text])))",
@@ -67,7 +79,7 @@ describe('evaluateSchema', () => {
   it('object อยู่ schema อื่น → ถือว่าไม่มี', () => {
     const c = healthy();
     for (const col of c.columns) col.schema = 'staging';
-    c.indexes[0]!.schema = 'staging';
+    for (const idx of c.indexes) idx.schema = 'staging';
     c.constraints[0]!.schema = 'staging';
     expect(run(c).problems.length).toBe(EXPECTATIONS.length);
   });
@@ -90,6 +102,18 @@ describe('evaluateSchema', () => {
     const c = healthy();
     c.indexes[0]!.definition = 'CREATE INDEX case_notifications_due_idx ON public.case_notifications USING btree (status)';
     expect(run(c).problems[0]).toContain('case_notifications_due_idx');
+  });
+
+  it('catalog ไม่มีตาราง queue_bookings → ปฏิเสธทุกคอลัมน์ของตาราง', () => {
+    const c = healthy();
+    c.columns = c.columns.filter((x) => x.table !== 'queue_bookings');
+    expect(run(c).problems.join('|')).toContain('public.queue_bookings.id (column) ไม่มี');
+  });
+
+  it('catalog ไม่มี reporting index ของ 0049 → ปฏิเสธ', () => {
+    const c = healthy();
+    c.indexes = c.indexes.filter((x) => x.name !== 'cases_closed_at_closed_idx');
+    expect(run(c).problems).toEqual([expect.stringContaining('cases_closed_at_closed_idx (index) ไม่มี')]);
   });
 
   it('ledger เก่ากว่า 0046 → ระบุ migration ที่ขาด', () => {
@@ -227,5 +251,82 @@ describe('journalOrderViolations · เวลา ledger ที่ runner ใช�
     c.ledger = [{ hash: 'h46' }];
     const r = evaluateSchema({ catalog: c, requiredMigrations: MIGRATIONS, mode: 'migrated' });
     expect(r.problems).toEqual(['ledger ไม่มี migration 0047_y']);
+  });
+});
+
+describe('evaluateSchema · ตรวจ hash+เวลาเป็นคู่ (F1/F2)', () => {
+  const JOURNAL = [
+    { tag: '0022_q', when: 2_000 },
+    { tag: '0046_x', when: 4_000 },
+    { tag: '0047_y', when: 5_000 },
+    { tag: '0049_r', when: 6_000 },
+  ];
+  const MIGS = [
+    { tag: '0022_q', hash: 'h22' },
+    { tag: '0046_x', hash: 'h46' },
+    { tag: '0047_y', hash: 'h47' },
+    { tag: '0049_r', hash: 'h49' },
+  ];
+
+  function runPair(catalog: Catalog) {
+    return evaluateSchema({ catalog, requiredMigrations: MIGS, journal: JOURNAL, mode: 'migrated' });
+  }
+
+  it('(a) high timestamp สูงพอแต่แถว migration ที่ต้องการขาด → ระบุ tag ที่ขาด', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46', createdAt: 4_000 }, { hash: 'h47', createdAt: 5_000 }, { hash: 'h49', createdAt: 6_000 }];
+    const r = runPair(c);
+    expect(r.problems).toEqual(['ledger ไม่มี migration 0022_q']);
+    expect(r.problems.join('|')).not.toContain('high-water');
+  });
+
+  it('(b) hash ตรงแต่เวลาใน ledger ค้างเก่ากว่า journal when ของแทวนั้น → รายงาน reconcile แบบแยก', () => {
+    const c = healthy();
+    c.ledger = [
+      { hash: 'h22', createdAt: 2_000 },
+      { hash: 'h46', createdAt: 500 },
+      { hash: 'h47', createdAt: 5_000 },
+      { hash: 'h49', createdAt: 6_000 },
+    ];
+    const r = runPair(c);
+    const reconciles = r.problems.filter(isLedgerReconcileProblem);
+    expect(reconciles).toHaveLength(1);
+    expect(reconciles[0]).toContain('0046_x');
+    expect(reconciles[0]).toContain('reconcile ledger');
+  });
+
+  it('(d) legacy ของ F1: 0022 ลงด้วย when เดิม 1791485406301 → gate บอก reconcile ไม่ใช่ให้รัน migrate', () => {
+    const c = healthy();
+    c.ledger = [
+      { hash: 'h22', createdAt: 1_791_485_406_301 },
+      { hash: 'h46', createdAt: 1_795_930_000_000 },
+      { hash: 'h47', createdAt: 1_795_930_100_000 },
+      { hash: 'h49', createdAt: 1_796_183_723_128 },
+    ];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGS,
+      journal: [
+        { tag: '0022_q', when: 1_792_000_000_000 },
+        { tag: '0046_x', when: 1_795_930_000_000 },
+        { tag: '0047_y', when: 1_795_930_100_000 },
+        { tag: '0049_r', when: 1_796_183_723_128 },
+      ],
+      mode: 'migrated',
+    });
+    expect(r.problems.some((p) => p.startsWith(RECONCILE_MARKER) && p.includes('0022_q'))).toBe(true);
+    // ข้อความ reconcile ต้องไม่ชวนให้รัน migrate โดยไม่แก้ไข (F1: re-select แล้ว CREATE TYPE ชน)
+    const reconcileLine = r.problems.find(isLedgerReconcileProblem)!;
+    expect(reconcileLine).toContain('reconcile ledger before running migrate');
+    // high-water อาจยิงซ้ำเป็นสัญญาณกว้างของเคสเดียวกัน — reconcile line ค่อยบอกทางออก
+    expect(r.problems).toEqual(expect.arrayContaining([reconcileLine]));
+  });
+
+  it('เวลาใน ledger เก่ากว่า high-water ของ journal (migration ค้าง) → รายงาน high-water ไม่ผสมเคส reconcile', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46', createdAt: 4_000 }, { hash: 'h47', createdAt: 5_000 }, { hash: 'h49', createdAt: 6_000 }];
+    const r = runPair({ ...c, ledger: c.ledger.filter((row) => row.hash === 'h46' || row.hash === 'h47') });
+    expect(r.problems.join('|')).toContain('high-water');
+    expect(r.problems.join('|')).not.toContain(RECONCILE_MARKER);
   });
 });

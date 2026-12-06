@@ -67,13 +67,35 @@ export const EXPECTATIONS: Expectation[] = [
     column: 'reply_state',
     literals: ['pending', 'none', 'expired'],
   },
+  // § queue_bookings (0022) — คิวหมายเวลาที่ runtime พึ่ง: ตารางต้องอยู่และคอลัมน์หลักตรง type
+  { kind: 'column', table: 'queue_bookings', name: 'id', dataType: 'text', notNull: true },
+  { kind: 'column', table: 'queue_bookings', name: 'status', dataType: 'queue_booking_status', notNull: true, defaultIncludes: 'booked' },
+  { kind: 'column', table: 'queue_bookings', name: 'category', dataType: 'queue_category', notNull: true, defaultIncludes: 'technician' },
+  { kind: 'column', table: 'queue_bookings', name: 'booking_date', dataType: 'date', notNull: true },
+  { kind: 'column', table: 'queue_bookings', name: 'slot', dataType: 'text', notNull: true },
+  // § 0049 index สำหรับรายงานเรื่อง — query reporting พึ่ง partial index เหล่านี้
+  { kind: 'index', table: 'cases', name: 'cases_closed_at_closed_idx', definitionIncludes: '(closed_at) WHERE' },
+  { kind: 'index', table: 'cases', name: 'cases_due_date_idx', definitionIncludes: '(due_date) WHERE' },
 ];
 
 /** § migration ที่โค้ดปัจจุบันพึ่ง — ledger ของ env ที่ migrate จริงต้องมี hash ของไฟล์เหล่านี้ */
 export const REQUIRED_MIGRATION_TAGS = [
+  '0022_queue_bookings',
   '0046_case_notifications_sent_channels',
   '0047_chat_broadcast_batches_resolved_count',
+  '0049_case_reporting_indexes',
 ];
+
+/**
+ * § F1 marker — ปัญหาที่ต้อง reconcile ledger (created_at ใน ledger ไม่ตรงกับ when ใน journal ปัจจุบัน)
+ *   ก่อนรัน migrate: journal 0022 เคยเปลี่ยน when 1791485406301 → 1792000000000 หลังเผยแพร่
+ *   ledger ที่ลงด้วยค่าเดิมจึงถือ when เก่า — ตรวจ high-water จับไม่เจอ รัน migrate ซ้ำแล้ว CREATE TYPE ชน
+ */
+export const RECONCILE_MARKER = '[reconcile] ';
+
+export function isLedgerReconcileProblem(problem: string): boolean {
+  return problem.startsWith(RECONCILE_MARKER);
+}
 
 export function migrationHash(sqlText: string): string {
   return createHash('sha256').update(sqlText).digest('hex');
@@ -167,10 +189,36 @@ export function evaluateSchema({ catalog, requiredMigrations, journal, mode }: G
     if (catalog.ledger === null) {
       problems.push('ledger drizzle.__drizzle_migrations ไม่มี — env นี้ไม่เคย migrate ด้วย runner');
     } else {
-      const have = new Set(catalog.ledger.map((r) => r.hash));
+      // § F2 — hash อย่างเดียวไม่พอ: ถ้ามี journal ก็ต้องเทียบ created_at ของแถว migration นั้นกับ when ปัจจุบัน
+      //   เป็นคู่ เพราะ ledger ที่ลงด้วย journal รุ่นเก่ายังถือ when เดิม (F1: 0022 เปลี่ยน when หลังเผยแพร่)
+      // § hash ซ้ำได้เมื่อเคย apply ซ้ำ — ใช้ created_at ใหม่สุดต่อ hash ให้ตรงกับ high-water ของ runner
+      const newestByHash = new Map<string, number>();
+      for (const row of catalog.ledger) {
+        if (typeof row.createdAt !== 'number' || !Number.isFinite(row.createdAt)) continue;
+        const prev = newestByHash.get(row.hash);
+        if (prev === undefined || row.createdAt > prev) newestByHash.set(row.hash, row.createdAt);
+      }
+      const presentHashes = new Set(catalog.ledger.map((r) => r.hash));
+      const journalByTag = new Map(journal?.map((j) => [j.tag, j.when]) ?? []);
       for (const m of requiredMigrations) {
         checked++;
-        if (!have.has(m.hash)) problems.push(`ledger ไม่มี migration ${m.tag}`);
+        if (!presentHashes.has(m.hash)) {
+          problems.push(`ledger ไม่มี migration ${m.tag}`);
+          continue;
+        }
+        const when = journalByTag.get(m.tag);
+        const createdAt = newestByHash.get(m.hash);
+        if (when === undefined || createdAt === undefined) continue;
+        // § F1 signature: created_at เก่ากว่า journal when ปัจจุบัน = ledger ลงด้วย journal รุ่นเดิม
+        //   (ค่าสูงกว่าไม่นับ — high-water check ด้านล่างจับกรณีค้างเอง)
+        if (createdAt < when) {
+          problems.push(
+            `${RECONCILE_MARKER}ledger time for tag ${m.tag} is older than current journal when `
+            + `(created_at ${createdAt}, when ${when}) — reconcile ledger before running migrate `
+            + '(แก้ไข created_at ให้ตรงกับ when ปัจจุบัน ก่อนรัน migrate)'
+            + ' — มิฉะนั้น runner จะ apply migration นี้ซ้ำและชน DDL เดิม',
+          );
+        }
       }
 
       if (journal && journal.length > 0) {

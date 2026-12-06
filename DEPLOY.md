@@ -241,6 +241,14 @@ Upstash Redis ทำหน้าที่จำกัดอัตราการ
 npx drizzle-kit push
 ```
 
+> § หมายเหตุ migration สำหรับผู้ดูแลระบบ: `drizzle/meta/_journal.json` เคยเปลี่ยน `when` ของ
+> `0022_queue_bookings` จาก `1791485406301` เป็น `1792000000000` หลังเผยแพร่ ฐานที่เคย apply 0022
+> ด้วย journal รุ่นเดิมจะยังมี `drizzle.__drizzle_migrations.created_at = 1791485406301` อยู่
+> หาก `npx tsx scripts/verify-schema.ts` รายงาน `reconcile ledger` ให้ตรวจสอบ schema, hash และเวลา
+> ของ ledger กับ journal ปัจจุบันก่อน แล้ว reconcile ค่า `created_at` ตาม mapping นี้ให้ตรงกับ `when`
+> ปัจจุบัน ก่อนรัน migrate — ห้ามรัน migrate โดยยังไม่แก้ เพราะ runner จะ apply 0022 ซ้ำแล้วชน
+> `CREATE TYPE "public"."queue_booking_status"` เดิม
+
 ### 7.3 ใส่ข้อมูลตั้งต้นของระบบ (Seed Data)
 รันคำสั่งตามลำดับดังต่อไปนี้:
 ```bash

@@ -71,6 +71,34 @@ describe('validateEnv', () => {
     expect(errors.filter((e) => e.includes('สั้นเกิน'))).toHaveLength(5);
   });
 
+  it('LIFF pair must match the runtime config (missing both / legacy-only / complete)', () => {
+    // 1) missing both: pass (LIFF optional)
+    const resMissing = validateEnv(VALID_DEV_ENV, false);
+    expect(resMissing.errors).toHaveLength(0);
+
+    // 2) legacy-only (LINE_LIFF_ID without NEXT_PUBLIC_LIFF_ID): must fail
+    const envLegacyOnly = {
+      ...VALID_DEV_ENV,
+      LINE_LIFF_ID: '1234-legacy',
+    };
+    const resLegacyOnly = validateEnv(envLegacyOnly, false);
+    expect(resLegacyOnly.errors.some((e) => e.includes('LIFF'))).toBe(true);
+
+    // 3) complete pair the client and server both use: pass
+    const envComplete = {
+      ...VALID_DEV_ENV,
+      NEXT_PUBLIC_LIFF_ID: '1234-abcd',
+      LINE_LOGIN_CHANNEL_ID: 'channel-1',
+    };
+    const resComplete = validateEnv(envComplete, false);
+    expect(resComplete.errors).toHaveLength(0);
+
+    // 4) channel only (no NEXT_PUBLIC_LIFF_ID): must fail
+    const envChannelOnly = { ...VALID_DEV_ENV, LINE_LOGIN_CHANNEL_ID: 'channel-1' };
+    const resChannelOnly = validateEnv(envChannelOnly, false);
+    expect(resChannelOnly.errors.some((e) => e.includes('LIFF'))).toBe(true);
+  });
+
   it('validates optional groups correctly (none, full, and partial)', () => {    // None set: pass
     const resNone = validateEnv(VALID_DEV_ENV, false);
     expect(resNone.errors).toHaveLength(0);

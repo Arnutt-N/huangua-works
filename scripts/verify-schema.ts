@@ -18,6 +18,7 @@ import {
   REQUIRED_MIGRATION_TAGS,
   TARGET_SCHEMA,
   evaluateSchema,
+  isLedgerReconcileProblem,
   migrationHash,
   type Catalog,
   type GateMode,
@@ -133,7 +134,16 @@ async function main(): Promise<void> {
     if (result.problems.length > 0) {
       console.error('[verify-schema] FAIL: DB ปลายทางไม่ตรงกับที่โค้ดพึ่ง:');
       for (const p of result.problems) console.error(`  - ${p}`);
-      console.error('  apply migration ที่ env นี้ด้วย runner (หรือ `drizzle-kit push` เฉพาะ local แล้วรันด้วย --structure-only)');
+      // § F1 — ปัญหา reconcile (created_at ใน ledger ไม่ตรงกับ when ใน journal ปัจจุบัน) ต้องห้ามสั่ง migrate ตรง ๆ
+      //   ไม่งั้น runner จะ re-select migration ที่ลงแล้วแล้วชน DDL เดิม (CREATE TYPE ฯลฯ)
+      if (result.problems.some(isLedgerReconcileProblem)) {
+        console.error(
+          '  reconcile ledger before running migrate: drizzle.__drizzle_migrations.created_at ของ ledger ต้องตรงกับ '
+          + 'journal เมื่อปัจจุบัน — รัน migrate ตอนนี้จะ apply migration ที่ลงแล้วซ้ำและชน DDL เดิม',
+        );
+      } else {
+        console.error('  apply migration ที่ env นี้ด้วย runner (หรือ `drizzle-kit push` เฉพาะ local แล้วรันด้วย --structure-only)');
+      }
       process.exit(1);
     }
     const scope = result.ledgerVerified ? 'โครงสร้างและ ledger ตรง' : 'โครงสร้างตรง (structure-only: ledger ไม่ได้ตรวจ)';

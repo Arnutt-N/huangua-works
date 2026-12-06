@@ -1,10 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { getDb } from '../db';
 import { firstOrUndefined } from '../db/query-helpers';
-import { cases, caseUpdates, type updateTypeEnum } from '../db/schema';
+import { cases, caseUpdates, users, type updateTypeEnum } from '../db/schema';
 import { generateId } from '../id';
 import { AUDIT_ACTIONS, logAudit, type AuditAction } from '../audit';
 import { CASE_SUPERVISOR_ROLES } from '../auth/roles';
+import { resolveTierRoles } from '../auth/tiers';
 import { assertTransition, type CaseStatus } from './state-machine';
 import { BUDGET_LABELS_TH, type BudgetStatus } from './budget';
 
@@ -30,18 +31,23 @@ export interface CaseActor {
 export type CaseOperationResult = { ok: true } | { ok: false; error: string };
 
 // § actor สำหรับงานอัตโนมัติ (cron) — caseUpdates.userId/auditLogs.userId ไม่มี FK จริง
+// § F11 'system' เป็น pseudo-role ที่ไม่ใช่ UserRole (ดู roles.ts) — ขอบเขต system actor
+//   คือ bypass เฉพาะ patch ที่ไม่ผูก tier: cron close-stale เรียก kind 'status' เท่านั้น
+//   patch ที่ tier คุม (department/budget/...) ยังถูกตรวจ حتیจำ actors role system
 export const SYSTEM_ACTOR: CaseActor = { userId: 'system', role: 'system' };
 
-const PATCH_PERMISSIONS: Record<CasePatch['kind'], readonly string[] | null> = {
+/** § F11 patch ที่ต้องมีสิทธิ์ระดับ supervisor — ค่าเริ่มต้นคือ CASE_SUPERVISOR_ROLES
+ *  แต่ตอนตรวจใช้ policy ที่ resolve จาก DB (tier matrix) ไม่ใช่ค่าคงที่นี้โดยตรง */
+const PATCH_PERMISSIONS: Record<CasePatch['kind'], 'case_supervisor' | null> = {
   status: null,
   assignment: null,
-  department: CASE_SUPERVISOR_ROLES,
+  department: 'case_supervisor',
   priority: null,
   // § เรื่องเงินและรายละเอียดปฏิบัติงานให้ supervisor ขึ้นไปเท่านั้น
   // (สอดคล้องกับ changeBudget/changeBudgetAmount/changeActionDetails ใน actions)
-  budget: CASE_SUPERVISOR_ROLES,
-  budget_amount: CASE_SUPERVISOR_ROLES,
-  action_details: CASE_SUPERVISOR_ROLES,
+  budget: 'case_supervisor',
+  budget_amount: 'case_supervisor',
+  action_details: 'case_supervisor',
   comment: null,
 };
 
@@ -56,9 +62,19 @@ const PATCH_AUDIT_ACTIONS: Record<CasePatch['kind'], AuditAction> = {
   comment: AUDIT_ACTIONS.ADD_CASE_COMMENT,
 };
 
-export function checkPermission(role: string, patch: CasePatch): { ok: boolean; reason?: string } {
-  const allowed = PATCH_PERMISSIONS[patch.kind];
-  if (allowed && !allowed.includes(role)) {
+/**
+ * § F11 ตรวจด้วย policy เดียวกับด่าน requireStaff — resolve tier matrix จาก DB ผ่าน
+ * resolveTierRoles (ตัวเดียวกับที่ require-staff เรียก) ไม่ใช่ role list ที่ compile ไว้
+ * officer ที่แอดมินเพิ่มเข้า tier case_supervisor จึงผ่านทั้งสองชั้น
+ * อ่าน tier ไม่ได้ = fail-closed เหลือ superadmin (พฤติกรรมเดียวกับ require-staff)
+ *
+ * § async: call site เดิม (applyCaseUpdate) ต้อง await — ค่า role ยังมาจาก actor เหมือนเดิม
+ */
+export async function checkPermission(role: string, patch: CasePatch): Promise<{ ok: boolean; reason?: string }> {
+  const tier = PATCH_PERMISSIONS[patch.kind];
+  if (!tier) return { ok: true };
+  const allowed = (await resolveTierRoles(CASE_SUPERVISOR_ROLES)) ?? CASE_SUPERVISOR_ROLES;
+  if (!(allowed as readonly string[]).includes(role)) {
     return { ok: false, reason: 'ไม่มีสิทธิ์ดำเนินการนี้ (ต้องเป็นหัวหน้าขึ้นไป)' };
   }
   return { ok: true };
@@ -69,7 +85,7 @@ export async function applyCaseUpdate(
   patch: CasePatch,
   actor: CaseActor,
 ): Promise<CaseOperationResult> {
-  const perm = checkPermission(actor.role, patch);
+  const perm = await checkPermission(actor.role, patch);
   if (!perm.ok) return { ok: false, error: perm.reason! };
 
   const db = await getDb();
@@ -109,6 +125,27 @@ export async function applyCaseUpdate(
 
       // คืน error จากใน callback (ไม่ throw) — tx commit แบบไม่มีการเขียน และปล่อย lock ทันที
       if (!current) return { ok: false, error: 'ไม่พบเรื่องที่ระบุ' };
+
+      // § F13: ตรวจสถานะเจ้าหน้าที่ภายใน transaction เดียวกับการเขียนเรื่อง — บัญชีที่ถูกปิด
+      // หลังเปิดฟอร์มต้องรับงานไม่ได้ ปฏิเสธก่อนเขียน case/timeline/audit (ไม่ใช่อนุญาตให้เขียนแล้วค่อยรู้)
+      if (patch.kind === 'assignment' && patch.officerId !== null) {
+        const officer = await firstOrUndefined(
+          tx
+            .select({ id: users.id, role: users.role, isActive: users.isActive })
+            .from(users)
+            .where(eq(users.id, patch.officerId))
+            .limit(1)
+        );
+        if (!officer) {
+          return { ok: false, error: 'ไม่พบเจ้าหน้าที่ที่ระบุ' };
+        }
+        if (!officer.isActive || officer.role === 'citizen') {
+          return {
+            ok: false,
+            error: 'บัญชีเจ้าหน้าที่นี้ถูกปิดใช้งานแล้ว — กรุณาเลือกเจ้าหน้าที่อื่น',
+          };
+        }
+      }
 
       const timeline = buildTimeline(patch, current);
       if ('error' in timeline) return { ok: false, error: timeline.error };

@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CaseFlowState } from './case-flow';
 
 // --- Mock @/lib/db so startCaseFlow / createCase don't hit real Postgres ---
-const { mockDb } = vi.hoisted(() => {
-  const mockCategories = [
+const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
+  const ACTIVE_CATEGORIES = [
     { id: 'cat-road', name: 'ถนน-ทางเท้า', isActive: true, estimatedDays: 7 },
     { id: 'cat-elec', name: 'ไฟฟ้า-แสงสว่าง', isActive: true, estimatedDays: 7 },
   ];
+  const categoryRows: Array<{ id: string; name: string; isActive: boolean; estimatedDays: number }> = [...ACTIVE_CATEGORIES];
 
   // § mock เดิมคืน mockCategories ให้ทุก select ไม่ว่าถามตารางไหน ซึ่งทำให้ query
   // ตรวจการชนของ trackingCode ใน createCase "เจอแถว" เสมอ = ชนทุกครั้ง
@@ -30,7 +31,9 @@ const { mockDb } = vi.hoisted(() => {
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
         Promise.resolve(value).then(resolve, reject),
       from: vi.fn((table: unknown) => {
-        value = isCategoriesTable(table) ? mockCategories : [];
+        // § F6 เทสต์หมวดที่ถูกปิด: categoryRows เปลี่ยนได้ระหว่างเทสต์ — mock ไม่ประเมิน
+        // WHERE จึงคืนทุกแถวที่ตั้งไว้ (intake lookup ด้วย id เห็น isActive=false ได้)
+        value = isCategoriesTable(table) ? categoryRows : [];
         return obj;
       }),
     };
@@ -51,7 +54,7 @@ const { mockDb } = vi.hoisted(() => {
     // § ใช้ mockDb เดิมเป็น tx เพื่อทดสอบ bot flow ผ่าน createCase โดยไม่แตะ DB จริง
     transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mockDb)),
   };
-  return { mockDb };
+  return { mockDb, categoryRows, ACTIVE_CATEGORIES };
 });
 
 vi.mock('@/lib/db', () => ({
@@ -252,6 +255,36 @@ describe('case-flow · processCaseFlow · confirm step', () => {
   it('confirms on "ok"', async () => {
     const result = await flow('ok', confirmState);
     expect(result.state).toBeNull();
+  });
+});
+
+describe('case-flow · หมวดถูกปิดระหว่าง state ค้าง (F6)', () => {
+  const staleConfirm: CaseFlowState = {
+    step: 'confirm',
+    categoryId: 'cat-closed',
+    categoryName: 'หมวดที่ปิดแล้ว',
+    title: 'ถนนพัง',
+    description: 'มีหลุมบ่อใหญ่',
+    location: 'หน้าวัด ม.3',
+  };
+
+  it('ยืนยันแล้ว createCaseInTx ปฏิเสธ invalid_category → ข้อความให้เลือกหมวดใหม่ + เมนูหมวด', async () => {
+    // § state ค้างชี้หมวดที่ถูกปิดระหว่างโฟลว — scenario จริง: ฟอร์ม/state เปิดตอนหมวด
+    //   ยัง active แล้วเจ้าหน้าที่ปิดหมวดก่อนผู้ใช้กดยืนยัน. mock ไม่ประเมิน WHERE จึงให้
+    //   categories คืนแถวปิดแถวเดียว — intake lookup เจอ isActive=false แล้วปฏิเสธ
+    const saved = [...categoryRows];
+    categoryRows.splice(0, categoryRows.length, {
+      id: 'cat-closed', name: 'หมวดที่ปิดแล้ว', isActive: false, estimatedDays: 7,
+    });
+
+    try {
+      const result = await flow('ยืนยัน', staleConfirm);
+      expect(result.state?.step).toBe('category');
+      expect(result.replies.some((r) => r.type === 'text' && (r.text ?? '').includes('เลือกหมวดใหม่'))).toBe(true);
+      expect(result.replies.some((r) => r.type === 'flex')).toBe(true);
+    } finally {
+      categoryRows.splice(0, categoryRows.length, ...saved);
+    }
   });
 });
 

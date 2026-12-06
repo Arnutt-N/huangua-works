@@ -1,7 +1,7 @@
 import { desc, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { closeDb, getDb } from '@/lib/db';
-import { auditLogs, cases, caseUpdates } from '@/lib/db/schema';
+import { auditLogs, cases, caseUpdates, users } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { applyCaseUpdate, checkPermission, SYSTEM_ACTOR, type CaseActor } from './operations';
 import type { CaseStatus } from './state-machine';
@@ -181,14 +181,14 @@ describe('applyCaseUpdate — permissions', () => {
     expect((await getTimeline(id))[0]?.updateType).toBe('metadata_change');
   });
 
-  test('checkPermission matrix: only department is supervisor-gated', () => {
-    expect(checkPermission('officer', { kind: 'status', newStatus: 'received', isPublic: true }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'assignment', officerId: null }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'priority', priority: 'urgent' }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'comment', comment: 'x', isPublic: false }).ok).toBe(true);
-    expect(checkPermission('officer', { kind: 'department', departmentId: null }).ok).toBe(false);
+  test('checkPermission matrix: only department is supervisor-gated', async () => {
+    expect((await checkPermission('officer', { kind: 'status', newStatus: 'received', isPublic: true })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'assignment', officerId: null })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'priority', priority: 'urgent' })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'comment', comment: 'x', isPublic: false })).ok).toBe(true);
+    expect((await checkPermission('officer', { kind: 'department', departmentId: null })).ok).toBe(false);
     for (const role of ['chief', 'head', 'superadmin']) {
-      expect(checkPermission(role, { kind: 'department', departmentId: null }).ok).toBe(true);
+      expect((await checkPermission(role, { kind: 'department', departmentId: null })).ok).toBe(true);
     }
   });
 });
@@ -358,5 +358,47 @@ describe('applyCaseUpdate — budget amount and action details', () => {
     const id = await createTestCase('in_progress');
     const result = await applyCaseUpdate(id, { kind: 'budget_amount', budgetAmount: 500 }, ACTOR);
     expect(result.ok).toBe(false);
+  });
+});
+
+/**
+ * F13: assignOfficer must verify officer status inside the transaction that writes the case
+ * An officer disabled between form open and save must not receive an assignment
+ */
+describe('applyCaseUpdate - assignment to officer status (F13)', () => {
+  test('assignment to a just-disabled officer is rejected, case and timeline unchanged', async () => {
+    const db = await getDb();
+    const caseId = await createTestCase('pending');
+
+    // Create the officer, then disable it (simulating disable between form open and save)
+    const officerId = generateId();
+    await db.insert(users).values({
+      id: officerId,
+      email: 'f13-officer-' + officerId + '@placeholder.local',
+      role: 'officer',
+      isActive: false,
+      fullName: 'F13 officer',
+    });
+
+    // Assignment to the now-disabled officer must be rejected
+    const rejectResult = await applyCaseUpdate(caseId, { kind: 'assignment', officerId }, ACTOR);
+    expect(rejectResult.ok).toBe(false);
+
+    // case / timeline unchanged (no assignment entry, assignedTo stays null)
+    const row = await getCase(caseId);
+    expect(row.assignedTo).toBeNull();
+    const timeline = await getTimeline(caseId);
+    expect(timeline).toHaveLength(0);
+
+    // cleanup user row
+    await db.delete(users).where(eq(users.id, officerId));
+  });
+
+  test('assignment to a nonexistent officer id is rejected', async () => {
+    const caseId = await createTestCase('pending');
+    const rejectResult = await applyCaseUpdate(caseId, { kind: 'assignment', officerId: generateId() }, ACTOR);
+    expect(rejectResult.ok).toBe(false);
+    expect((await getCase(caseId)).assignedTo).toBeNull();
+    expect(await getTimeline(caseId)).toHaveLength(0);
   });
 });

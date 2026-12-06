@@ -56,7 +56,7 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
     () => Math.max(1, ...validItems.map((it) => it.count)),
     [validItems],
   );
-  // § ตัวหารต้องเป็นผลรวมของชิ้นที่วาด ห้ามรับยอดจากภายนอก — เดิมใช้
+  // § ตัวหารต้องเป็นผลรวมของชิ้นที่วาด ห้ามรับยอดจากภายนอก - เดิมใช้
   // metrics.totalReceived ซึ่งเป็น snapshot รายวัน (เช่น 1) ขณะที่รายสถานะรวมได้ 274
   // ชิ้น "เสร็จสิ้น" จึงยาวเกินเส้นรอบวงแล้วทับชิ้นอื่นจนโดนัทเป็นวงเขียวทึบ
   const totalCases = useMemo(
@@ -113,7 +113,7 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
         </div>
       ) : (
         <div className="mt-4 grid items-center gap-6 @3xl:grid-cols-12">
-          {/* § วางคู่กันเมื่อการ์ดกว้างถึง @3xl (768px) — การ์ดนี้เต็มแถวแดชบอร์ด
+          {/* § วางคู่กันเมื่อการ์ดกว้างถึง @3xl (768px) - การ์ดนี้เต็มแถวแดชบอร์ด
               จอแคบยังเรียงวงไว้เหนือรายการ เพื่อไม่ให้ป้ายยาวทับแถบ */}
           {/* Donut Visual (Col 5) */}
           <div className="relative flex flex-col items-center justify-center @3xl:col-span-5">
