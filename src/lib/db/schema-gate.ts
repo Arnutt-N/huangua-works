@@ -94,7 +94,7 @@ export const REQUIRED_MIGRATION_TAGS = [
   '0046_case_notifications_sent_channels',
   '0047_chat_broadcast_batches_resolved_count',
   '0049_case_reporting_indexes',
-  '0051_broadcast_reply_evidence',
+  '0050_broadcast_reply_evidence',
 ];
 
 /**

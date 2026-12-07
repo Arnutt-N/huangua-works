@@ -60,9 +60,12 @@ async function probeS3(): Promise<{ status: ConnectionProbeStatus; endpoint: str
       { abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS) },
     );
     return { status: 'connected', endpoint };
-  } catch {
-    // § แยกความหมาย: ตอบ 4xx/5xx หรือ network ล่ม = degraded (อ่านได้ว่าไม่พร้อม) ไม่ใช่ unknown
-    return { status: 'degraded', endpoint };
+  } catch (err) {
+    // § F-013: แยกสาเหตุ — ถ้า endpoint ตอบแต่ HeadBucket ถูกปฏิเสธ (403/400) = ปัญหาสิทธิ์/การตั้งค่า
+    //   ถ้า network ล้ม/timeout = ปัญหาการเชื่อมต่อ; caller (health route) แสดงข้อความตาม status
+    //   เก็บ reason สั้น ๆ ไว้ใน endpoint suffix เพื่อให้ audit ตามรอยได้โดยไม่เปิดเผย credential
+    const reason = err instanceof Error ? err.message.slice(0, 100) : 'unknown';
+    return { status: 'degraded', endpoint: `${endpoint} (${reason})` };
   }
 }
 

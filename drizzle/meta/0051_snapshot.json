@@ -1,6 +1,6 @@
 {
-  "id": "30a79f1c-316b-4320-9890-b80f716f35bb",
-  "prevId": "c5004cfc-6b6a-4b32-8901-7f914898ab28",
+  "id": "edb7be4e-3dbf-4aca-8ff8-7fa75a60272a",
+  "prevId": "30a79f1c-316b-4320-9890-b80f716f35bb",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -4365,6 +4365,13 @@
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
+        },
+        "line_notification_attempts": {
+          "name": "line_notification_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         }
       },
       "indexes": {

@@ -1277,8 +1277,12 @@ export const queueBookings = pgTable(
     // § ข้อมูลแจ้งเตือน LINE แบบ pseudonymized ตาม PDPA
     lineUserIdHash: text('line_user_id_hash'),
     lineUserIdEnc: text('line_user_id_enc'),
-    lineNotificationStatus: text('line_notification_status'), // 'pending' | 'sent' | 'failed'
+    // § F-014: outbox — 'pending'=รอส่ง, 'sending'=worker กำลังส่ง, 'sent'/'failed'=terminal
+    //   POST path ส่งทันทีและเขียนผล; แถวที่ยัง pending หลังพ้น granted window ให้ cron รับช่วง
+    lineNotificationStatus: text('line_notification_status'),
     lineNotificationAt: timestamp('line_notification_at', { mode: 'date' }),
+    // § F-014: จำนวนครั้งที่ cron พยายามส่ง — ครบเพดานแล้วปิดเป็น failed ไม่วนไม่จบ
+    lineNotificationAttempts: integer('line_notification_attempts').notNull().default(0),
   },
   (table) => ({
     dateIdx: index('queue_bookings_booking_date_idx').on(table.bookingDate),

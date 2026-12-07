@@ -108,7 +108,9 @@ describe('probeProvider', () => {
 
       const res = await probeProvider('s3');
       expect(res.status).toBe('degraded');
-      expect(res.endpoint).toBe('https://s3.example.com');
+      // § F-013: endpoint ยังระบุที่ไว้ พร้อมเหตุผลสั้น ๆ ของการ degraded
+      expect(res.endpoint).toContain('https://s3.example.com');
+      expect(res.endpoint).toContain('Forbidden');
       expect(s3SendMock).toHaveBeenCalledTimes(1);
     });
 

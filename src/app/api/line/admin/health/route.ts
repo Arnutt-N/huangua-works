@@ -88,11 +88,14 @@ async function probeS3(): Promise<ProbeResult> {
       optional: true,
     };
   }
+  // § F-013: แยกสาเหตุให้ชัด — endpoint ตอบแต่สิทธิ์ไม่พอ (degraded จาก HeadBucket) ต่างจาก host หายไป
   return {
     name: 'S3 Storage',
     status: status === 'connected' ? 'ok' : 'error',
     latencyMs: Date.now() - start,
-    detail: status === 'connected' ? endpoint : `เชื่อมต่อ ${endpoint} ไม่ได้`,
+    detail: status === 'connected'
+      ? endpoint
+      : `เชื่อมต่อ ${endpoint} ไม่ได้ — ตรวจสอบ credentials/สิทธิ์ต่อ bucket ที่แอปใช้`,
     optional: true,
   };
 }
