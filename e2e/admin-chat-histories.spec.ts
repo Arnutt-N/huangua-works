@@ -139,7 +139,9 @@ test.describe('admin chat histories page (read-only)', () => {
     await expect(page.getByText(TEST_DISPLAY_NAME)).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole('link', { name: new RegExp(TEST_DISPLAY_NAME) }).click();
-    await expect(page).toHaveURL(new RegExp(`/admin/chat-histories/${closedConversationId}$`));
+    // § dynamic route นี้เป็นหน้าแรกที่ compile ด้วย Turbopack — default expect timeout 5s สั้นเกิน
+    //   (ต่างจากหน้าอื่นที่ถูก warm ไปแล้วใน run ก่อน); ใช้เพดานชัดเจนตาม test ที่พึ่ง compile
+    await expect(page).toHaveURL(new RegExp(`/admin/chat-histories/${closedConversationId}$`), { timeout: 20_000 });
 
     await expect(page.getByText(HISTORY_MESSAGE)).toBeVisible({ timeout: 20_000 });
 
@@ -148,7 +150,7 @@ test.describe('admin chat histories page (read-only)', () => {
     await expect(page.getByRole('button', { name: /บอท|เจ้าหน้าที่|ปิดเรื่อง|โอนแชท/ })).toBeHidden();
 
     await page.getByRole('link', { name: '← กลับ', exact: true }).click();
-    await expect(page).toHaveURL(/\/admin\/chat-histories$/);
+    await expect(page).toHaveURL(/\/admin\/chat-histories$/, { timeout: 20_000 });
   });
 
   test('masked ids only — no raw LINE id leaks into the list page', async ({ page }) => {
