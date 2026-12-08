@@ -85,8 +85,8 @@ async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
 }
 
 /**
- * § F-002: ต้องคำนวณ hash ของไฟล์ SQL ทุกตัวใน drizzle/ — เดิมใช้รายการ REQUIRED_MIGRATION_TAGS
- *   แค่ 4 ตัว ทำให้ migration ที่อยู่นอกรายการบังคับขาดจาก ledger ได้โดย gate ยังผ่าน
+ * § F-002: ต้องคำนวณ hash ของไฟล์ SQL ทุกตัวใน drizzle/ — เดิมใช้รายการบังคับแค่ 4 ตัว
+ *   ทำให้ migration ที่อยู่นอกรายการขาดจาก ledger ได้โดย gate ยังผ่าน
  *   journal เป็นแหล่งรายการเต็มที่ runner ใช้ — ทุก tag ใน journal ต้องมีไฟล์ SQL
  */
 function requiredMigrations(): { tag: string; hash: string }[] {

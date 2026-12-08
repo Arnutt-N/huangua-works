@@ -297,7 +297,6 @@ describe('POST /api/queue', () => {
     });
 
     await expect(POST(req)).rejects.toThrow('audit insert failed');
-    // ไม่มีการส่ง notification หลัง commit เพราะ commit ไม่เกิด
     expect(sendQueueBookingConfirmation).not.toHaveBeenCalled();
   });
 

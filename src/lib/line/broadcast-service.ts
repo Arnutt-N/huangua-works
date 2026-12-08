@@ -338,7 +338,9 @@ async function deliverPreparedBatches(
   const acceptedIds = new Set(batches.filter((b) => b.status === 'accepted').map((b) => b.id));
   // § F-004: batch ที่จบแบบ failed แล้วถูกเก็บสถานะไว้ใน DB — รอบถัดไปต้องไม่ส่งซ้ำและยังรายงานเหตุผลครบ
   const rejected: BatchRow[] = batches.filter((b) => b.status === 'failed');
-  firstError = rejected.find((b) => b.lastError)?.lastError ?? null;
+  // § เหตุผลของรอบก่อนเป็น fallback เท่านั้น — เหตุผลของรอบนี้ต้องชนะเมื่อมี (เดิมตั้ง firstError
+  //   ล่วงหน้าจน `??=` ในลูปไม่เคยทำงาน แล้ว parent รายงานเหตุผลเก่า)
+  const priorError = rejected.find((b) => b.lastError)?.lastError ?? null;
   // § จำนวนผู้รับที่ LINE รับจริงต่อชุด — ห้ามนับ recipientHashes เป็นจำนวนส่ง
   const resolvedCountById = new Map<string, number>();
   let legacyEstimated = false;
@@ -385,7 +387,7 @@ async function deliverPreparedBatches(
     // § snapshot ต่อรอบ — อย่าอ่าน batch.attempts ซ้ำหลังเขียน marker (บาง client เขียนคืนวัตถุเดียวกัน)
     const priorAttempts = batch.attempts;
     // § หลักฐานว่าอาจมีคำขอแรกออกไปแล้ว: attempts ที่บันทึกก่อนยิง หรือ resolvedCount ที่ marker ตรึงไว้
-    //   เวลาอ้างอิงคือ firstAttemptAt (fallback createdAt สำหรณ legacy) — LINE กัน dedup 24 ชม. นับจากคำขอแรก
+    //   เวลาอ้างอิงคือ firstAttemptAt (fallback createdAt สำหรับ legacy) — LINE กัน dedup 24 ชม. นับจากคำขอแรก
     //   ถ้าเลย TTL ไปแล้ว replay จะไม่ถูก dedup จึงต้องหยุดและรายงานว่าไม่ทราบผล แทนการยิงซ้ำ
     const hasSendEvidence = priorAttempts > 0 || (batch.resolvedCount !== null && batch.resolvedCount > 0);
     // § F-001: ใช้ firstAttemptAt (เวลาที่เขียน marker ก่อนยิง) ไม่ใช้ updatedAt ของแถว
@@ -574,7 +576,7 @@ async function deliverPreparedBatches(
   if (rejected.length > 0) {
     // § สถานะ terminal และรายชื่อผู้รับที่ล้มต้องเขียนใน transaction เดียว — insert พังแล้ว broadcast ค้าง failed โดยไม่มีรายละเอียดจะกู้ไม่ได้
     return db.transaction(async (tx) => {
-      const outcome = await markFailed(tx, id, firstError ?? 'ส่งบางชุดไม่สำเร็จ', { total, success, failed }, owner);
+      const outcome = await markFailed(tx, id, firstError ?? priorError ?? 'ส่งบางชุดไม่สำเร็จ', { total, success, failed }, owner);
       // § เขียนเฉพาะผู้ชนะ lease — คนที่ถูก requeue ต้องไม่ทับผลของ worker ใหม่
       if (outcome.kind === 'failed') {
         // § F-004: เหตุผลของ batch ที่ล้มถูกบันทึกตอนเขียนสถานะ failed แล้ว — ที่นี่เหลือกลุ่มที่ unresolved ก่อนถึงชุด

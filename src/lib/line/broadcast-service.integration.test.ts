@@ -156,7 +156,7 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
     expect(JSON.stringify(failed)).not.toContain(rawLast);
 
     // § F-004: batch 2 ถูกปฏิเสธถาวร (500 ครบ attempts) → สถานะ failed เป็น terminal
-    //   recovery กับ target ที่เปลี่ยนต้องไม่ยิงซ้ำชุดที่ LINE รับแล้ว และไม่รีเลialectชุดที่ failed แล้ว
+    //   recovery กับ target ที่เปลี่ยนต้องไม่ยิงซ้ำชุดที่ LINE รับแล้ว และไม่ไม่ replay ชุดที่ failed แล้ว
     const persistedBefore = await db
       .select()
       .from(chatBroadcastBatches)

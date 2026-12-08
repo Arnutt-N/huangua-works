@@ -10,7 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, eq, ne, or } from 'drizzle-orm';
+import { and, count, eq, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db';
 import { queueBookings } from '@/lib/db/schema';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
@@ -238,33 +238,44 @@ export async function POST(req: NextRequest) {
   }
 
   // § Non-blocking LINE notification dispatch (ไม่บล็อกหรือ rollback HTTP response หาก LINE ล้มเหลว)
+  // § F-014: claim แถวก่อนส่งด้วย transition pending → sending — ถ้า cron รับช่วงไปก่อนแล้ว
+  //   (status ไม่ใช่ pending) ทางนี้ไม่ส่งซ้ำ และ write-back ไม่ทับผลของ worker ที่ชนะ
   if (lineUserIdEnc) {
-    sendQueueBookingConfirmation({
-      id,
-      fullName,
-      phoneNumber,
-      category,
-      serviceType,
-      bookingDate,
-      slot,
-      note,
-      villageName,
-      lineUserIdEnc,
-    })
-      .then(async (sent) => {
-        try {
-          await db
-            .update(queueBookings)
-            .set({
-              lineNotificationStatus: sent ? 'sent' : 'failed',
-              lineNotificationAt: new Date(),
-            })
-            .where(eq(queueBookings.id, id));
-        } catch (err) {
-          console.warn('[queue-api] failed to update notification status', err);
-        }
-      })
-      .catch((err) => console.warn('[queue-api] confirmation dispatch failed', err));
+    void (async () => {
+      try {
+        const claimed = await db
+          .update(queueBookings)
+          .set({
+            lineNotificationStatus: 'sending',
+            lineNotificationAttempts: sql`${queueBookings.lineNotificationAttempts} + 1`,
+            lineNotificationAt: new Date(),
+          })
+          .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'pending')))
+          .returning({ id: queueBookings.id });
+        if (claimed.length === 0) return;
+        const sent = await sendQueueBookingConfirmation({
+          id,
+          fullName,
+          phoneNumber,
+          category,
+          serviceType,
+          bookingDate,
+          slot,
+          note,
+          villageName,
+          lineUserIdEnc,
+        });
+        await db
+          .update(queueBookings)
+          .set({
+            lineNotificationStatus: sent ? 'sent' : 'failed',
+            lineNotificationAt: new Date(),
+          })
+          .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'sending')));
+      } catch (err) {
+        console.warn('[queue-api] confirmation dispatch failed', err);
+      }
+    })();
   }
 
   // § Non-blocking Staff notification dispatch (แจ้งเตือนเจ้าหน้าที่ผ่าน Telegram/Discord)

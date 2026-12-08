@@ -73,7 +73,7 @@ async function readWebhookBody(
 
 export async function POST(request: Request) {
   // § F-003: deadline นับจาก request ถึงจุดนี้ (ก่อนอ่าน body/enqueue) — เวลาอ่าน body และ insert
-  //   กินbudget เดียวกัน มิฉะนั้น drain อาจเริ่มหลังงบหมดแล้วและครอง lease เกิน LINE timeout
+  //   กิน budget เดียวกัน มิฉะนั้น drain อาจเริ่มหลังงบหมดแล้วและครอง lease เกิน LINE timeout
   const receivedAtMs = Date.now();
   const read = await readWebhookBody(request);
   if (!read.ok) return read.response;

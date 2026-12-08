@@ -165,10 +165,15 @@ describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', 
     const updateCalls: { status?: string }[] = [];
     let phase = 0;
     const db = {
+      // § worker เลือก id ที่จำกัดจำนวนก่อน แล้ว UPDATE เฉพาะ id เหล่านั้น
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({ limit: vi.fn(async () => claimed.map((c) => ({ id: c.id }))) })),
+        })),
+      })),
       update: vi.fn(() => ({
         set: vi.fn((v: Record<string, unknown>) => {
           if (phase === 0) {
-            // claim: UPDATE ... WHERE ... RETURNING — await ต้องได้ claimed
             const claimWhere = vi.fn(() => {
               phase = 1;
               return {
@@ -178,7 +183,6 @@ describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', 
             });
             return { where: claimWhere, returning: vi.fn(async () => claimed) };
           }
-          // final write: UPDATE ... WHERE ... RETURNING
           updateCalls.push(v);
           return {
             where: vi.fn(() => ({

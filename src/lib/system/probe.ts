@@ -1,6 +1,6 @@
 import { connect } from 'node:net';
-import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
-import { isStorageConfigured } from '../storage';
+import { HeadBucketCommand } from '@aws-sdk/client-s3';
+import { getS3, isStorageConfigured } from '../storage';
 
 /**
  * Probe ปลายทางเชื่อมต่อภายนอกแบบเบา (timeout 5 วินาทีทุกเจ้า)
@@ -46,24 +46,14 @@ async function probeS3(): Promise<{ status: ConnectionProbeStatus; endpoint: str
   // § F-008: HEAD แบบไม่เซ็นชื่อแค่พิสูจน์ว่า host ตอบ — ไม่ได้ยืนยัน credentials/bucket ที่แอปใช้จริง
   //   ต้องใช้ HeadBucket ที่เซ็นชื่อด้วย credential ของแอป: 403 = endpoint ตอบแต่สิทธิ์ไม่พอ (degraded)
   try {
-    const s3 = new S3Client({
-      endpoint,
-      region: process.env.S3_REGION ?? 'auto',
-      credentials: {
-        accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
-        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
-      },
-      forcePathStyle: true,
-    });
-    await s3.send(
+    await getS3().send(
       new HeadBucketCommand({ Bucket: process.env.S3_BUCKET ?? 'media' }),
       { abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS) },
     );
     return { status: 'connected', endpoint };
   } catch (err) {
-    // § F-013: แยกสาเหตุ — ถ้า endpoint ตอบแต่ HeadBucket ถูกปฏิเสธ (403/400) = ปัญหาสิทธิ์/การตั้งค่า
-    //   ถ้า network ล้ม/timeout = ปัญหาการเชื่อมต่อ; caller (health route) แสดงข้อความตาม status
-    //   เก็บ reason สั้น ๆ ไว้ใน endpoint suffix เพื่อให้ audit ตามรอยได้โดยไม่เปิดเผย credential
+    // § F-013: endpoint ตอบแต่ HeadBucket ถูกปฏิเสธ = ปัญหาสิทธิ์/การตั้งค่า; network ล้ม/timeout = ปัญหาการเชื่อมต่อ
+    //   เก็บ reason สั้น ๆ ต่อท้าย endpoint เพื่อแยกสองกรณีได้โดยไม่เปิดเผย credential
     const reason = err instanceof Error ? err.message.slice(0, 100) : 'unknown';
     return { status: 'degraded', endpoint: `${endpoint} (${reason})` };
   }

@@ -65,7 +65,8 @@ export const EXPECTATIONS: Expectation[] = [
     table: 'line_webhook_events',
     name: 'line_webhook_events_reply_state_check',
     column: 'reply_state',
-    literals: ['pending', 'none', 'expired'],
+    // § migration 0050 ขยาย CHECK — ต้องตรงกับ schema.ts และ DDL ปลายทาง
+    literals: ['pending', 'none', 'expired', 'auth_failed', 'ambiguous'],
   },
   // § queue_bookings (0022) — คิวหมายเวลาที่ runtime พึ่ง: ตารางต้องอยู่และคอลัมน์หลักตรง type
   { kind: 'column', table: 'queue_bookings', name: 'id', dataType: 'text', notNull: true },
@@ -85,16 +86,6 @@ export const EXPECTATIONS: Expectation[] = [
     unique: true,
     definitionExcludes: "<> 'cancelled'",
   },
-];
-
-/** § F-002: migration ที่โค้ดปัจจุบันพึ่ง — verify-schema ต้องคำนวณ hash ของไฟล์ SQL ทุกตัวใน drizzle/ ไม่ใช่แค่รายการนี้
- *  (รายการนี้เหลือไว้เป็น compatibility สำหรับ caller เดิม — gate โหมด migrated ใช้รายการเต็มจาก journal แทน) */
-export const REQUIRED_MIGRATION_TAGS = [
-  '0022_queue_bookings',
-  '0046_case_notifications_sent_channels',
-  '0047_chat_broadcast_batches_resolved_count',
-  '0049_case_reporting_indexes',
-  '0050_broadcast_reply_evidence',
 ];
 
 /**

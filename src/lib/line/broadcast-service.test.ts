@@ -832,7 +832,6 @@ describe('F-001/F-004/F-005 · evidence time, terminal batch status, membership 
   });
 
   it('F-004: batch A failed ถาวร + batch B defer → รอบถัดไปไม่ยิง A ซ้ำ และยอดสรุปยังเก็บเหตุผล A', async () => {
-    // batch A: 400 ถาวรในรอบแรก; batch B: nextAttemptAt อนาคต (defer)
     const { db, batches } = dbStub(
       { id: 'bterm', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
       { 'pk-1': 'U1', 'pk-2': 'U2' },
@@ -846,10 +845,8 @@ describe('F-001/F-004/F-005 · evidence time, terminal batch status, membership 
 
     const first = await sendBroadcast('bterm');
     expect(first.kind).toBe('deferred');
-    // batch A ถูกเขียนสถานะ failed แล้วในรอบนี้ (ไม่ใช่ค้าง pending)
     expect(batches.find((b) => b.id === 'A')).toMatchObject({ status: 'failed' });
 
-    // รอบถัดไป: seed สถานะตาม DB จริง (A failed, B pending เลยกำหนด) — ต้องไม่ยิง LINE สำหรับ A
     multicastMock.mockClear();
     multicastMock.mockResolvedValue(undefined);
     const next = dbStub(
@@ -862,7 +859,6 @@ describe('F-001/F-004/F-005 · evidence time, terminal batch status, membership 
     );
     vi.mocked(getDb).mockResolvedValue(next.db as never);
     const second = await sendBroadcast('bterm');
-    // A ถูกข้าม (ไม่ใช่ pending) — B มี deadline อนาคต → defer
     expect(second.kind).toBe('deferred');
     expect(multicastMock).not.toHaveBeenCalled();
   });

@@ -46,7 +46,7 @@ function healthy(): Catalog {
     ],
     constraints: [{
       schema: TARGET_SCHEMA, table: 'line_webhook_events', name: 'line_webhook_events_reply_state_check',
-      definition: "CHECK ((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text])))",
+      definition: "CHECK ((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text, 'auth_failed'::text, 'ambiguous'::text])))",
       validated: true,
     }],
     ledger: [{ hash: 'h46' }, { hash: 'h47' }],

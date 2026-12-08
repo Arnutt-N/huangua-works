@@ -55,7 +55,6 @@ export async function GET(req: NextRequest) {
 
   // § รวมทุก aggregator ใน query เดียวจาก snapshot เดียวกัน: ไม่ transfer description/attachments
   // และไม่ให้ status/duration/group ต่าง database state
-  // § F-006: `readMarker` ถูกอ่านใน statement เดียวกับ aggregate — ใช้ทั้งเป็น refreshedAt และ write guard
   const rows = await db.execute<AggregateRow>(sql`
     WITH status_counts AS (
       SELECT status, count(*)::int AS c FROM cases GROUP BY status

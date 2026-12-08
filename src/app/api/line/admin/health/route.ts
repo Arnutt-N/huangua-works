@@ -88,7 +88,7 @@ async function probeS3(): Promise<ProbeResult> {
       optional: true,
     };
   }
-  // § F-013: แยกสาเหตุให้ชัด — endpoint ตอบแต่สิทธิ์ไม่พอ (degraded จาก HeadBucket) ต่างจาก host หายไป
+  // § F-013: endpoint มี reason ต่อท้ายเมื่อ degraded — detail จึงบอกสาเหตุจริง (สิทธิ์ vs เชื่อมต่อ)
   return {
     name: 'S3 Storage',
     status: status === 'connected' ? 'ok' : 'error',
