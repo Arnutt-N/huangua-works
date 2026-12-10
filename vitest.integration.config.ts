@@ -15,6 +15,11 @@ export default defineConfig({
     ...baseConfig.test,
     include: ['src/**/*.integration.test.ts'],
     exclude: ['**/node_modules/**'],
+    // § integration แชร์ Postgres/Redis ตัวเดียวแบบ serial — queue งานใน pool ทำให้แต่ละเทสต์
+    //   ช้ากว่า isolated run หลายเท่า (เคย timeout 5s default 3 ตัว: conversation PATCH, operations
+    //   permissions, ZRANK — รันแยกไฟล์ผ่านหมด) ใช้เพดานเดียวที่ config ไม่ใช่รายเทสต์
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     env: {
       // § สัญญาณว่าเป็น integration run — vitest.setup โหลด .env.local เฉพาะเมื่อเห็นนี้
       VITEST_INTEGRATION: 'true',

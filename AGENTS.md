@@ -302,6 +302,7 @@ Each rule pairs with what enforces it — a rule with no enforcement is a repeat
 | Rule | Enforced by |
 |---|---|
 | Timing-sensitive tests (real waits ≥ ~1s, e.g. anti-spam `MIN_SUBMIT_MS`) must use explicit query timeouts and file `testTimeout`, never Testing Library/vitest defaults | `src/app/intake/intake-test-timeouts.ts` + the 14 intake tests (8 failed on defaults, green after; PR #120 — merge that first) |
+| Integration tests share one Postgres/Redis serially — queue delay inflates per-test time far beyond isolated runs; never rely on the 5s default `testTimeout` | `vitest.integration.config.ts` (`testTimeout`/`hookTimeout` 60s). Verified: 3 tests timed out at 5s in the full run, all passed isolated and in the full suite after the raise |
 | Library-boundary behavior (Auth error identity with no JWT, Upstash unsubscribe, tier fail-closed) must be covered by contract tests importing the real modules, not stubs | `auth-error-contract`, `tier-failclosed-contract`, `upstash-subscriber-contract` tests (mutating the error base class breaks 2 of them; the old stub suite catches only 1) |
 | Do not add a native `<select>` under `src/app` or `src/components`. Use `SelectField` from `@/components/ui/select`. | `npm run lint:ui` (`scripts/lint_native_select.py`). A file with `<select>` exits 1 and names `SelectField`. |
 | Text clipped with `truncate` or `line-clamp-*` must set `title` to the full string so hover reveals it. | `npm run lint:ui` (`scripts/lint_truncated_title.py`). A clipped tag without `title=` exits 1. |
