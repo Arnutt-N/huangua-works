@@ -221,12 +221,12 @@ describe('F-010 · deriveDashboardKpis — KPI มาจาก dataset เดี
     expect(kpis.totalInProgress).toBe(8);
   });
 
-  it('metadata รุ่นเก่าไม่มี totalCases → ใช้ผลรวม statusCounts ไม่ใช่ statusCounts.received', () => {
+  it('snapshot รุ่นเก่าไม่มี totalCases และไม่ใช่ daily → fallback live ทั้งชุด (statusCounts รวมกลับไม่ได้)', () => {
     const kpis = deriveDashboardKpis(
       { metadata: { statusCounts: { received: 4, closed: 9, inProgress: 5 } }, totalReceived: 2, totalInProgress: 5, totalClosed: 1 },
-      { received: 0 },
+      { received: 6, assigned: 2, closed: 3, rejected: 1 },
     );
-    expect(kpis.totalReceived).toBe(18);
-    expect(kpis.source).toBe('snapshot');
+    expect(kpis.source).toBe('live');
+    expect(kpis.totalReceived).toBe(12);
   });
 });
