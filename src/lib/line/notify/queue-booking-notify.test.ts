@@ -163,7 +163,7 @@ describe('queue-booking-notify', () => {
 describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', () => {
   function stubDb(claimed: Record<string, unknown>[], done: (id: string) => boolean = () => true) {
     const updateCalls: { status?: string }[] = [];
-    let phase = 0;
+    let phase = -1;
     const db = {
       // § worker เลือก id ที่จำกัดจำนวนก่อน แล้ว UPDATE เฉพาะ id เหล่านั้น
       select: vi.fn(() => ({
@@ -173,6 +173,8 @@ describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', 
       })),
       update: vi.fn(() => ({
         set: vi.fn((v: Record<string, unknown>) => {
+          // § sweep ปิด failed (phase -1) มาก่อน claim — ตอบเปล่า ไม่นับเป็น write-back
+          if (phase === -1) { phase = 0; return { where: vi.fn(async () => []) }; }
           if (phase === 0) {
             const claimWhere = vi.fn(() => {
               phase = 1;

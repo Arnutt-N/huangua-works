@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db';
 import { queueBookings } from '@/lib/db/schema';
 import { pushMessage } from '@/lib/line/client';
@@ -336,6 +336,15 @@ export async function dispatchPendingQueueBookingNotifications(
   const db = await getDb();
   const now = new Date();
   const staleCutoff = new Date(now.getTime() - QUEUE_NOTIFY_STALE_MS);
+  // § แถวที่ครบเพดาน attempts แล้วค้าง pending/sending (worker ตายก่อน write-back รอบสุดท้าย)
+  //   ต้องปิด failed ให้จบ — ไม่งั้น candidate query ตัดออกทุกเงื่อนไขและค้างถาวร
+  await db
+    .update(queueBookings)
+    .set({ lineNotificationStatus: 'failed' })
+    .where(and(
+      inArray(queueBookings.lineNotificationStatus, ['pending', 'sending']),
+      gte(queueBookings.lineNotificationAttempts, QUEUE_NOTIFY_MAX_ATTEMPTS),
+    ));
   // § เลือก id ก่อนแบบจำกัดจำนวน แล้ว UPDATE เฉพาะ id เหล่านั้น — UPDATE..LIMIT ไม่มีใน Postgres
   //   และการ claim ทั้งตารางแล้ว slice ในหน่วยความจำทำให้แถวส่วนเกินค้าง 'sending' ไม่มีใครทำ
   const candidates = await db
