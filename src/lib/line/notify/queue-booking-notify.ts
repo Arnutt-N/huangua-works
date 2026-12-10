@@ -359,7 +359,18 @@ export async function dispatchPendingQueueBookingNotifications(
       lineNotificationAttempts: sql`${queueBookings.lineNotificationAttempts} + 1`,
       lineNotificationAt: now,
     })
-    .where(inArray(queueBookings.id, candidates.map((c) => c.id)))
+    // § predicate เดียวกับ SELECT ซ้ำใน UPDATE — กันแถวที่เปลี่ยนเป็น sent/failed ระหว่าง SELECT..UPDATE
+    //   ถูกดึงกลับมา sending ซ้ำ (bulk claim ต้อง fence บนสถานะปัจจุบัน ไม่ใช่ id อย่างเดียว)
+    .where(and(
+      inArray(queueBookings.id, candidates.map((c) => c.id)),
+      or(
+        eq(queueBookings.lineNotificationStatus, 'pending'),
+        and(
+          eq(queueBookings.lineNotificationStatus, 'sending'),
+          lt(queueBookings.lineNotificationAt, staleCutoff),
+        ),
+      ),
+    ))
     .returning();
 
   let sent = 0;
@@ -369,9 +380,11 @@ export async function dispatchPendingQueueBookingNotifications(
   for (const booking of claimed) {
     const rawLineId = resolveRawLineId(booking.lineUserIdEnc);
     let ok = false;
+    let disabled = false;
     if (rawLineId) {
       try {
         const enabled = await getChatSetting('line_notify_enabled');
+        if (!enabled) disabled = true;
         if (enabled) {
           const message = buildQueueConfirmationMessage({
             id: booking.id,
@@ -391,16 +404,20 @@ export async function dispatchPendingQueueBookingNotifications(
         console.warn('[queue-notify-worker] push failed', { id: booking.id, err: String(err).slice(0, 200) });
       }
     }
-    // § เขียนผลเฉพาะเมื่อยังเป็นเจ้าของแถวนี้ (status ยังเป็น sending ที่คำขอนี้ตั้งไว้)
+    // § เขียนผลเฉพาะเมื่อยังเป็นเจ้าของแถวนี้: status ยัง sending และ attempts ยังเท่าค่าที่ claim นี้ตั้ง
+    //   (attempts เป็น fencing token — reclaim โดย worker อื่นจะเพิ่ม attempts แล้ว จึงเขียนทับไม่ได้)
     //   และไม่เกิน attempts — ถ้าเกินแล้วให้ปิดเป็น failed แทนวนต่อ
     const done = await db
       .update(queueBookings)
       .set({
-        lineNotificationStatus: ok ? 'sent' : (booking.lineNotificationAttempts >= QUEUE_NOTIFY_MAX_ATTEMPTS ? 'failed' : 'pending'),
+        // § notify ถูกปิดโดยแอดมินไม่ใช่การส่งที่ล้ม — คืน pending โดยไม่เผา attempts จน terminal
+        lineNotificationStatus: ok ? 'sent' : (disabled ? 'pending' : (booking.lineNotificationAttempts >= QUEUE_NOTIFY_MAX_ATTEMPTS ? 'failed' : 'pending')),
+        ...(disabled ? { lineNotificationAttempts: booking.lineNotificationAttempts - 1 } : {}),
       })
       .where(and(
         eq(queueBookings.id, booking.id),
         eq(queueBookings.lineNotificationStatus, 'sending'),
+        eq(queueBookings.lineNotificationAttempts, booking.lineNotificationAttempts),
       ))
       .returning({ id: queueBookings.id });
     if (done.length === 0) {

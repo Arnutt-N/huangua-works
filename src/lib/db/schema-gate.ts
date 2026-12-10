@@ -59,6 +59,11 @@ export const EXPECTATIONS: Expectation[] = [
   { kind: 'column', table: 'case_notifications', name: 'sent_channels', dataType: 'jsonb', notNull: true, defaultIncludes: "'[]'::jsonb" },
   { kind: 'index', table: 'case_notifications', name: 'case_notifications_due_idx', definitionIncludes: '(status, next_attempt_at)' },
   { kind: 'column', table: 'chat_broadcast_batches', name: 'resolved_count', dataType: 'integer', notNull: false },
+  // § migration 0050 — runtime อ่านคอลัมน์นี้ตัดสิน TTL/fingerprint ของ batch; ขาด = ส่ง broadcast ล้ม
+  { kind: 'column', table: 'chat_broadcast_batches', name: 'first_attempt_at', dataType: 'timestamp without time zone', notNull: false },
+  { kind: 'column', table: 'chat_broadcast_batches', name: 'resolved_fingerprint', dataType: 'jsonb', notNull: false },
+  // § migration 0051 — outbox worker อ่าน/เขียนคอลัมน์นี้; ขาด = cron queue-notify 500
+  { kind: 'column', table: 'queue_bookings', name: 'line_notification_attempts', dataType: 'integer', notNull: true, defaultIncludes: '0' },
   { kind: 'column', table: 'line_webhook_events', name: 'event_timestamp', dataType: 'bigint', notNull: true },
   {
     kind: 'check',
