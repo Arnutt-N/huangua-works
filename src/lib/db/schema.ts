@@ -650,7 +650,7 @@ export const lineWebhookEvents = pgTable(
     pendingReplies: jsonb('pending_replies'),
     // § แยกสถานะการส่ง reply ออกจาก effects — 'none'=ไม่มี reply, 'pending'=รอส่ง,
     //   'expired'=token ใช้ไม่ได้แล้ว (terminal) กัน cron รีสตาร์ทแล้วส่งซ้ำไม่จบ
-    replyState: text('reply_state', { enum: ['pending', 'none', 'expired'] }).notNull().default('pending'),
+    replyState: text('reply_state', { enum: ['pending', 'none', 'expired', 'auth_failed', 'ambiguous'] }).notNull().default('pending'),
     attempts: integer('attempts').notNull().default(0),
     leaseUntil: timestamp('lease_until', { mode: 'date' }),
     // § § lease owner กัน worker เก่าที่ lease หมดแล้วกลับมา markDone/reclaim ของคนอื่น
@@ -663,7 +663,7 @@ export const lineWebhookEvents = pgTable(
       sql`${table.status} IN ('pending', 'processing', 'done', 'failed')`),
     // § ตรงกับ CHECK ใน migration 0042 — ประกาศใน schema ด้วย ไม่งั้น snapshot/diff เพี้ยน (ข้อ 13)
     replyStateCheck: check('line_webhook_events_reply_state_check',
-      sql`${table.replyState} IN ('pending', 'none', 'expired')`),
+      sql`${table.replyState} IN ('pending', 'none', 'expired', 'auth_failed', 'ambiguous')`),
     // § กัน worker สองตัวเลือก event เดียวกัน / กัน event เก่าของ user เดียวข้าม event ใหม่
     pendingByUserIdx: index('line_webhook_events_pending_by_user_idx')
       .on(table.lineUserIdHash, table.eventTimestamp, table.id)
@@ -1152,6 +1152,12 @@ export const chatBroadcastBatches = pgTable(
     lastError: text('last_error'),
     // § จำนวนผู้รับที่ส่งจริงของ batch accepted — เดิมเก็บใน Map ของ worker resume แล้วหาย (ข้อ 6)
     resolvedCount: integer('resolved_count'),
+    // § F-001: เวลาของคำขอแรก เขียนครั้งเดียวตอน marker ก่อนยิง — TTL ของ retry key ต้องนับจากนี่เท่านั้น
+    //   (updatedAt ถูกเขียนทับโดย defer/failed/accepted ทำให้ TTL นับช้ากว่าความจริง)
+    firstAttemptAt: timestamp('first_attempt_at', { mode: 'date' }),
+    // § F-005: hash ของ subset ที่ส่งจริงตามตำแหน่ง (ordered) เขียนครั้งแรกพร้อม marker
+    //   รอบกู้ต้องเทียบ fingerprint นี้เป๊ะทุกตำแหน่งก่อน replay — จำนวนเท่ากันแต่คนละคนต้องไม่ผ่าน
+    resolvedFingerprint: jsonb('resolved_fingerprint').$type<string[]>(),
   },
   (table) => ({
     broadcastBatchUnique: unique('chat_broadcast_batches_broadcast_batch_uid').on(table.broadcastId, table.batchIndex),
@@ -1271,8 +1277,12 @@ export const queueBookings = pgTable(
     // § ข้อมูลแจ้งเตือน LINE แบบ pseudonymized ตาม PDPA
     lineUserIdHash: text('line_user_id_hash'),
     lineUserIdEnc: text('line_user_id_enc'),
-    lineNotificationStatus: text('line_notification_status'), // 'pending' | 'sent' | 'failed'
+    // § F-014: outbox — 'pending'=รอส่ง, 'sending'=worker กำลังส่ง, 'sent'/'failed'=terminal
+    //   POST path ส่งทันทีและเขียนผล; แถวที่ค้าง pending/sending เกิน stale window ให้ cron รับช่วง
+    lineNotificationStatus: text('line_notification_status'),
     lineNotificationAt: timestamp('line_notification_at', { mode: 'date' }),
+    // § F-014: จำนวนครั้งที่ cron พยายามส่ง — ครบเพดานแล้วปิดเป็น failed ไม่วนไม่จบ
+    lineNotificationAttempts: integer('line_notification_attempts').notNull().default(0),
   },
   (table) => ({
     dateIdx: index('queue_bookings_booking_date_idx').on(table.bookingDate),

@@ -10,12 +10,11 @@
  *
  * ใช้ได้กับ local, staging, production ผ่าน DATABASE_URL (อ่านอย่างเดียว)
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from 'dotenv';
 import postgres from 'postgres';
 import {
-  REQUIRED_MIGRATION_TAGS,
   TARGET_SCHEMA,
   evaluateSchema,
   isLedgerReconcileProblem,
@@ -85,11 +84,25 @@ async function readCatalog(sql: postgres.Sql): Promise<Catalog> {
   };
 }
 
+/**
+ * § F-002: ต้องคำนวณ hash ของไฟล์ SQL ทุกตัวใน drizzle/ — เดิมใช้รายการบังคับแค่ 4 ตัว
+ *   ทำให้ migration ที่อยู่นอกรายการขาดจาก ledger ได้โดย gate ยังผ่าน
+ *   journal เป็นแหล่งรายการเต็มที่ runner ใช้ — ทุก tag ใน journal ต้องมีไฟล์ SQL
+ */
 function requiredMigrations(): { tag: string; hash: string }[] {
-  return REQUIRED_MIGRATION_TAGS.map((tag) => ({
-    tag,
-    hash: migrationHash(readFileSync(join(process.cwd(), 'drizzle', `${tag}.sql`), 'utf8')),
-  }));
+  const files = new Set(
+    readdirSync(join(process.cwd(), 'drizzle'))
+      .filter((name) => name.endsWith('.sql'))
+      .map((name) => name.slice(0, -4)),
+  );
+  const journal = journalEntries();
+  const tags = journal.length > 0 ? journal.map((j) => j.tag) : [...files];
+  return tags.map((tag) => {
+    if (!files.has(tag)) {
+      throw new Error(`journal มี tag ${tag} แต่ไม่มีไฟล์ drizzle/${tag}.sql`);
+    }
+    return { tag, hash: migrationHash(readFileSync(join(process.cwd(), 'drizzle', `${tag}.sql`), 'utf8')) };
+  });
 }
 
 function journalEntries(): { tag: string; when: number }[] {

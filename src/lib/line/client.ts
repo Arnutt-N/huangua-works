@@ -127,12 +127,15 @@ export async function getMessageContent(
   });
 }
 
-export async function replyMessage(replyToken: string, messages: LineOutgoingMessage[]): Promise<void> {
-  await postLine('/message/reply', { replyToken, messages });
+// § F-003: reply/push ต้องมีเพดานเวลา — ไม่ปล่อยให้ HTTP request ค้างครอง drain budget ทั้งก้อน
+const REPLY_TIMEOUT_MS = 10_000;
+
+export async function replyMessage(replyToken: string, messages: LineOutgoingMessage[], timeoutMs: number = REPLY_TIMEOUT_MS): Promise<void> {
+  await postLine('/message/reply', { replyToken, messages }, { timeoutMs });
 }
 
-export async function pushMessage(to: string, messages: LineOutgoingMessage[]): Promise<void> {
-  await postLine('/message/push', { to, messages });
+export async function pushMessage(to: string, messages: LineOutgoingMessage[], timeoutMs: number = REPLY_TIMEOUT_MS): Promise<void> {
+  await postLine('/message/push', { to, messages }, { timeoutMs });
 }
 
 export async function sendTypingIndicator(chatId: string, loadingSeconds = 10): Promise<void> {

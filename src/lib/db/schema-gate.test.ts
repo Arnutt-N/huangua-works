@@ -39,10 +39,14 @@ function healthy(): Catalog {
         schema: TARGET_SCHEMA, table: 'cases', name: 'cases_due_date_idx',
         definition: 'CREATE INDEX cases_due_date_idx ON public.cases USING btree (due_date) WHERE (due_date IS NOT NULL)',
       },
+      {
+        schema: TARGET_SCHEMA, table: 'queue_bookings', name: 'queue_bookings_date_slot_category_idx',
+        definition: "CREATE UNIQUE INDEX queue_bookings_date_slot_category_idx ON public.queue_bookings USING btree (category, booking_date, slot) WHERE (status <> 'cancelled'::queue_booking_status)",
+      },
     ],
     constraints: [{
       schema: TARGET_SCHEMA, table: 'line_webhook_events', name: 'line_webhook_events_reply_state_check',
-      definition: "CHECK ((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text])))",
+      definition: "CHECK ((reply_state = ANY (ARRAY['pending'::text, 'none'::text, 'expired'::text, 'auth_failed'::text, 'ambiguous'::text])))",
       validated: true,
     }],
     ledger: [{ hash: 'h46' }, { hash: 'h47' }],
@@ -222,7 +226,7 @@ describe('journalOrderViolations · เวลา ledger ที่ runner ใช�
     expect(r.problems.join('|')).toContain('high-water');
   });
 
-  it('ledger created_at สูงกว่า journal high-water และ hash ครบ → ผ่าน', () => {
+  it('F-002: ledger created_at สูงกว่า when ของ tag นั้น → ปฏิเสธ (เดิมยอมรับ) เพราะ runner จะข้าม migration ถัดไป', () => {
     const c = healthy();
     c.ledger = [{ hash: 'h46', createdAt: 3_000 }, { hash: 'h47', createdAt: 3_000 }];
     const r = evaluateSchema({
@@ -231,7 +235,19 @@ describe('journalOrderViolations · เวลา ledger ที่ runner ใช�
       journal: [{ tag: '0046_x', when: 2_000 }, { tag: '0047_y', when: 3_000 }],
       mode: 'migrated',
     });
-    expect(r.problems).toEqual([]);
+    expect(r.problems.some((p) => p.includes('newer than current journal when') && p.includes('0046_x'))).toBe(true);
+  });
+
+  it('F-002: ledger มี hash ที่ไม่ตรงกับ migration ใน journal → ปฏิเสธเป็นประวัติที่ไม่รู้จัก', () => {
+    const c = healthy();
+    c.ledger = [{ hash: 'h46' }, { hash: 'h47' }, { hash: 'h-unknown' }];
+    const r = evaluateSchema({
+      catalog: c,
+      requiredMigrations: MIGRATIONS,
+      journal: [{ tag: '0046_x', when: 2_000 }, { tag: '0047_y', when: 3_000 }],
+      mode: 'migrated',
+    });
+    expect(r.problems.join('|')).toContain('hash ไม่ตรงกับ migration ใน journal');
   });
 
   it('ledger รุ่นเก่าที่ไม่มี created_at → ข้ามการเทียบเวลา ไม่ถือว่าผ่านหรือไม่ผ่าน', () => {

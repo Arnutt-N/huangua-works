@@ -1,0 +1,1 @@
+ALTER TABLE "queue_bookings" ADD COLUMN "line_notification_attempts" integer DEFAULT 0 NOT NULL;

@@ -169,6 +169,52 @@ function pickCounts(value: Record<string, unknown>): SnapshotStatusCounts | null
 }
 
 /**
+ * § F-010: KPI ของแดชบอร์ดต้องมาจาก dataset เดียวกับกราฟ — ถ้า snapshot เป็นรายวันรุ่นปัจจุบัน
+ *   ใช้ยอดจาก snapshot ทั้งชุด (statusCounts + totalCases); ถ้าไม่มี snapshot ที่ใช้ได้
+ *   ใช้ยอด live ชุดเดียวสำหรับ KPI ทุกตัว ห้ามผสม fallback ทีละการ์ด
+ *   (เดิมการ์ดรวมดึงจาก snapshot แต่กราฟดึง live → ตัวเลขบนหน้าเดียวกันไม่ตรงกันหลังเปลี่ยนสถานะ)
+ */
+export interface DashboardKpis {
+  totalReceived: number;
+  totalInProgress: number;
+  totalClosed: number;
+  resolutionRate: number;
+  source: 'snapshot' | 'live';
+}
+
+export function deriveDashboardKpis(
+  latest: { metadata: unknown; totalReceived: unknown; totalInProgress: unknown; totalClosed: unknown } | null | undefined,
+  liveStatusCounts: Partial<Record<CaseStatus, number>>,
+): DashboardKpis {
+  // § ใช้ snapshot เมื่อมี statusCounts (รุ่นเก่าที่ไม่มี dayVersion ยังใช้ยอดสะสมได้ — เฉพาะกราฟรายวันที่ต้องปฏิเสธ)
+  if (latest) {
+    const counts = statusCountsFromSnapshot(latest.metadata);
+    if (counts) {
+      const totalCases = totalCasesFromSnapshot(latest.metadata)
+        ?? (counts.received ?? 0) + (counts.closed ?? 0) + (counts.rejected ?? 0) + (counts.inProgress ?? 0);
+      const totalClosed = counts.closed ?? 0;
+      return {
+        // § ยอดรับทั้งหมด = totalCases ไม่ใช่ statusCounts.received (สถานะ received เท่านั้น)
+        totalReceived: totalCases,
+        totalInProgress: counts.inProgress ?? 0,
+        totalClosed,
+        resolutionRate: totalCases > 0 ? Math.round((totalClosed / totalCases) * 100) : 0,
+        source: 'snapshot',
+      };
+    }
+  }
+  // § ไม่มี snapshot ที่ใช้ได้ → live ชุดเดียวทั้ง KPI (ไม่ผสมรายการต่อการ์ด)
+  const live = deriveStatusStats(liveStatusCounts, []);
+  return {
+    totalReceived: live.totalCases,
+    totalInProgress: live.totalInProgress,
+    totalClosed: live.totalClosed,
+    resolutionRate: live.resolutionRate,
+    source: 'live',
+  };
+}
+
+/**
  * snapshot รุ่นใหม่ (มี metadata.statusCounts) เก็บยอดสะสมในคอลัมน์
  * snapshot รุ่นเก่า (ไม่มี statusCounts) คอลัมน์ totalReceived/totalClosed คือยอดสะสมรุ่นเดิม
  * ใช้แยกยอดรายวันกับยอดสะสมไม่ได้ — ต้องไม่ปนกับกราฟรายวัน (ข้อ 6)

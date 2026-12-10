@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildQueueConfirmationMessage,
   buildQueueStatusUpdateMessage,
+  dispatchPendingQueueBookingNotifications,
   sendQueueBookingConfirmation,
   sendQueueBookingStatusUpdate,
   type QueueBookingNotifyTarget,
 } from './queue-booking-notify';
+import { getDb } from '@/lib/db';
+import { queueBookings } from '@/lib/db/schema';
 import { pushMessage } from '@/lib/line/client';
 import { decryptLineId } from '@/lib/line/identity';
 import { getChatSetting } from '@/lib/line/settings';
@@ -20,6 +23,10 @@ vi.mock('@/lib/line/identity', () => ({
 
 vi.mock('@/lib/line/settings', () => ({
   getChatSetting: vi.fn(),
+}));
+
+vi.mock('@/lib/db', () => ({
+  getDb: vi.fn(),
 }));
 
 describe('queue-booking-notify', () => {
@@ -153,4 +160,98 @@ describe('queue-booking-notify', () => {
       expect(res).toBe(false);
     });
   });
+describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', () => {
+  function stubDb(claimed: Record<string, unknown>[], done: (id: string) => boolean = () => true) {
+    const updateCalls: { status?: string }[] = [];
+    let phase = 0;
+    const db = {
+      // § worker เลือก id ที่จำกัดจำนวนก่อน แล้ว UPDATE เฉพาะ id เหล่านั้น
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({ limit: vi.fn(async () => claimed.map((c) => ({ id: c.id }))) })),
+        })),
+      })),
+      update: vi.fn(() => ({
+        set: vi.fn((v: Record<string, unknown>) => {
+          if (phase === 0) {
+            const claimWhere = vi.fn(() => {
+              phase = 1;
+              return {
+                returning: vi.fn(async () => claimed),
+                then: (resolve: (v: unknown) => void) => resolve(claimed),
+              };
+            });
+            return { where: claimWhere, returning: vi.fn(async () => claimed) };
+          }
+          updateCalls.push(v);
+          return {
+            where: vi.fn(() => ({
+              returning: vi.fn(async () => (done(String(claimed[0]?.id)) ? [{ id: String(claimed[0]?.id) }] : [])),
+            })),
+            returning: vi.fn(async () => []),
+          };
+        }),
+      })),
+    };
+    return { db, updateCalls };
+  }
+
+  it('claim แล้วส่งสำเร็จ → เขียน sent', async () => {
+    const { db, updateCalls } = stubDb([
+      {
+        id: 'b1', fullName: 'สมชาย', phoneNumber: '0812345678', category: 'technician',
+        serviceType: 'งาน', bookingDate: '2026-11-10', slot: 'slot_1', note: null,
+        lineUserIdEnc: 'enc', lineNotificationAttempts: 0,
+      },
+    ]);
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const result = await dispatchPendingQueueBookingNotifications();
+
+    expect(result.sent).toBe(1);
+    expect(updateCalls.at(-1)).toMatchObject({ lineNotificationStatus: 'sent' });
+  });
+
+  it('push ล้มและ attempts ครบเพดาน → failed', async () => {
+    vi.mocked(pushMessage).mockRejectedValue(new Error('LINE down'));
+    const { db, updateCalls } = stubDb([
+      {
+        id: 'b2', fullName: 'สมชาย', phoneNumber: '0812345678', category: 'technician',
+        serviceType: 'งาน', bookingDate: '2026-11-10', slot: 'slot_1', note: null,
+        lineUserIdEnc: 'enc', lineNotificationAttempts: 3,
+      },
+    ]);
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const result = await dispatchPendingQueueBookingNotifications();
+
+    expect(result.failed).toBe(1);
+    expect(updateCalls.at(-1)).toMatchObject({ lineNotificationStatus: 'failed' });
+  });
+
+  it('push ล้มแต่ attempts ยังไม่ครบ → pending (รอรอบถัดไป)', async () => {
+    vi.mocked(pushMessage).mockRejectedValue(new Error('LINE down'));
+    const { db, updateCalls } = stubDb([
+      {
+        id: 'b3', fullName: 'สมชาย', phoneNumber: '0812345678', category: 'technician',
+        serviceType: 'งาน', bookingDate: '2026-11-10', slot: 'slot_1', note: null,
+        lineUserIdEnc: 'enc', lineNotificationAttempts: 0,
+      },
+    ]);
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const result = await dispatchPendingQueueBookingNotifications();
+
+    expect(result.pending).toBe(1);
+    expect(updateCalls.at(-1)).toMatchObject({ lineNotificationStatus: 'pending' });
+  });
+
+  it('ไม่มี LINE token → skipped ทั้งหมด ไม่ยิง LINE', async () => {
+    vi.stubEnv('LINE_CHANNEL_ACCESS_TOKEN', '');
+    const result = await dispatchPendingQueueBookingNotifications();
+    expect(result).toEqual({ sent: 0, failed: 0, pending: 0, skipped: 0 });
+    expect(pushMessage).not.toHaveBeenCalled();
+  });
+});
+
 });

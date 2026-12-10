@@ -1,3 +1,6 @@
+import { and, eq, inArray, lt, or, sql } from 'drizzle-orm';
+import { getDb } from '@/lib/db';
+import { queueBookings } from '@/lib/db/schema';
 import { pushMessage } from '@/lib/line/client';
 import { decryptLineId } from '@/lib/line/identity';
 import { getChatSetting } from '@/lib/line/settings';
@@ -38,7 +41,7 @@ function formatBookingDate(isoDate: string): string {
   return formatThaiDateLong(new Date(`${isoDate}T00:00:00`));
 }
 
-function resolveRawLineId(enc: string | null | undefined): string | null {
+export function resolveRawLineId(enc: string | null | undefined): string | null {
   if (!enc) return null;
   try {
     return decryptLineId(enc);
@@ -302,6 +305,113 @@ export async function sendQueueBookingConfirmation(
     console.warn('[queue-booking-notify] failed to push confirmation', err);
     return false;
   }
+}
+
+/**
+ * § F-014: outbox worker สำหรับคิวที่ยัง line_notification_status='pending'
+ *   POST path ส่งทันทีแล้วเขียนผลภายใต้ lease เดียวกัน; ถ้า process ตายหลัง commit ก่อนอัปเดตผล
+ *   แถวจะค้าง pending — cron เรียกฟังก์ชันนี้รับช่วงส่ง และอัปเดตผลภายใต้ lease เดียวกัน
+ *
+ * § lease คือ transition pending → sending ใน UPDATE เดียว: แถวที่ 'sending' อยู่นานกว่า
+ *   stale window ถูก cron รอบถัดไปดึงกลับมา reclaim ได้ กัน worker ที่ตายกลางทางค้างสถานะ
+ */
+export interface QueueNotificationDispatchResult {
+  sent: number;
+  failed: number;
+  /** § claim แล้วแต่ยังไม่มีผล (ยังไม่เกิน attempts) — รอรอบถัดไป */
+  pending: number;
+  skipped: number;
+}
+
+const QUEUE_NOTIFY_MAX_ATTEMPTS = 3;
+/** § F-014: แถว 'sending' ที่ค้างนานกว่านี้ = worker ตายกลางทาง — claim รอบถัดไปดึงกลับมาทำต่อ */
+const QUEUE_NOTIFY_STALE_MS = 5 * 60 * 1000;
+
+export async function dispatchPendingQueueBookingNotifications(
+  limit = 10,
+): Promise<QueueNotificationDispatchResult> {
+  if (!process.env.LINE_CHANNEL_ACCESS_TOKEN) {
+    return { sent: 0, failed: 0, pending: 0, skipped: 0 };
+  }
+  const db = await getDb();
+  const now = new Date();
+  const staleCutoff = new Date(now.getTime() - QUEUE_NOTIFY_STALE_MS);
+  // § เลือก id ก่อนแบบจำกัดจำนวน แล้ว UPDATE เฉพาะ id เหล่านั้น — UPDATE..LIMIT ไม่มีใน Postgres
+  //   และการ claim ทั้งตารางแล้ว slice ในหน่วยความจำทำให้แถวส่วนเกินค้าง 'sending' ไม่มีใครทำ
+  const candidates = await db
+    .select({ id: queueBookings.id })
+    .from(queueBookings)
+    .where(and(
+      or(
+        eq(queueBookings.lineNotificationStatus, 'pending'),
+        and(
+          eq(queueBookings.lineNotificationStatus, 'sending'),
+          lt(queueBookings.lineNotificationAt, staleCutoff),
+        ),
+      ),
+      lt(queueBookings.lineNotificationAttempts, QUEUE_NOTIFY_MAX_ATTEMPTS),
+    ))
+    .limit(limit);
+  const claimed = candidates.length === 0 ? [] : await db
+    .update(queueBookings)
+    .set({
+      lineNotificationStatus: 'sending',
+      lineNotificationAttempts: sql`${queueBookings.lineNotificationAttempts} + 1`,
+      lineNotificationAt: now,
+    })
+    .where(inArray(queueBookings.id, candidates.map((c) => c.id)))
+    .returning();
+
+  let sent = 0;
+  let failed = 0;
+  let pending = 0;
+  let skipped = 0;
+  for (const booking of claimed) {
+    const rawLineId = resolveRawLineId(booking.lineUserIdEnc);
+    let ok = false;
+    if (rawLineId) {
+      try {
+        const enabled = await getChatSetting('line_notify_enabled');
+        if (enabled) {
+          const message = buildQueueConfirmationMessage({
+            id: booking.id,
+            fullName: booking.fullName,
+            phoneNumber: booking.phoneNumber,
+            category: booking.category,
+            serviceType: booking.serviceType,
+            bookingDate: booking.bookingDate,
+            slot: booking.slot,
+            note: booking.note,
+            lineUserIdEnc: booking.lineUserIdEnc,
+          });
+          await pushMessage(rawLineId, [message]);
+          ok = true;
+        }
+      } catch (err) {
+        console.warn('[queue-notify-worker] push failed', { id: booking.id, err: String(err).slice(0, 200) });
+      }
+    }
+    // § เขียนผลเฉพาะเมื่อยังเป็นเจ้าของแถวนี้ (status ยังเป็น sending ที่คำขอนี้ตั้งไว้)
+    //   และไม่เกิน attempts — ถ้าเกินแล้วให้ปิดเป็น failed แทนวนต่อ
+    const done = await db
+      .update(queueBookings)
+      .set({
+        lineNotificationStatus: ok ? 'sent' : (booking.lineNotificationAttempts >= QUEUE_NOTIFY_MAX_ATTEMPTS ? 'failed' : 'pending'),
+      })
+      .where(and(
+        eq(queueBookings.id, booking.id),
+        eq(queueBookings.lineNotificationStatus, 'sending'),
+      ))
+      .returning({ id: queueBookings.id });
+    if (done.length === 0) {
+      skipped++;
+      continue;
+    }
+    if (ok) sent++;
+    else if (booking.lineNotificationAttempts >= QUEUE_NOTIFY_MAX_ATTEMPTS) failed++;
+    else pending++;
+  }
+  return { sent, failed, pending, skipped };
 }
 
 /**

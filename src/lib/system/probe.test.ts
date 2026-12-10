@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONNECTION_PROVIDERS, probeProvider } from './probe';
 
+// § F-008: AWS SDK v3 ใช้ @smithy/node-http-handler ไม่ใช่ fetch — mock ที่ client.send ตรง ๆ
+const { s3SendMock } = vi.hoisted(() => ({ s3SendMock: vi.fn() }));
+vi.mock('@aws-sdk/client-s3', () => ({
+  S3Client: class { send = s3SendMock; },
+  HeadBucketCommand: class { constructor(public readonly input: unknown) {} },
+  PutObjectCommand: class {},
+  GetObjectCommand: class {},
+  DeleteObjectCommand: class {},
+}));
+
 describe('probeProvider', () => {
   beforeEach(() => {
     vi.stubEnv('TELEGRAM_BOT_TOKEN', '');
@@ -77,6 +87,61 @@ describe('probeProvider', () => {
         status: 'degraded',
         endpoint: 'https://api.telegram.org',
       });
+    });
+  });
+
+  describe('s3 probe (F-008)', () => {
+    beforeEach(() => { s3SendMock.mockReset(); });
+
+    it('ตั้งค่าไม่ครบ คืน unknown ไม่ยิง network', async () => {
+      const res = await probeProvider('s3');
+      expect(res.status).toBe('unknown');
+      expect(s3SendMock).not.toHaveBeenCalled();
+    });
+
+    it('credential ถูกปฏิเสธ (HeadBucket 403) → degraded (ไม่ใช่ connected จาก HEAD ที่ไม่เซ็นชื่อ)', async () => {
+      vi.stubEnv('S3_ENDPOINT', 'https://s3.example.com');
+      vi.stubEnv('S3_ACCESS_KEY_ID', 'AKIA_TEST');
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', 'secret');
+      vi.stubEnv('S3_BUCKET', 'media');
+      s3SendMock.mockRejectedValue(Object.assign(new Error('Forbidden'), { $metadata: { httpStatusCode: 403 } }));
+
+      const res = await probeProvider('s3');
+      expect(res.status).toBe('degraded');
+      // § F-013: endpoint ยังระบุที่ไว้ พร้อมเหตุผลสั้น ๆ ของการ degraded
+      expect(res.endpoint).toContain('https://s3.example.com');
+      expect(res.endpoint).toContain('Forbidden');
+      expect(s3SendMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('HeadBucket 200 → connected', async () => {
+      vi.stubEnv('S3_ENDPOINT', 'https://s3.example.com');
+      vi.stubEnv('S3_ACCESS_KEY_ID', 'AKIA_TEST');
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', 'secret');
+      vi.stubEnv('S3_BUCKET', 'media');
+      s3SendMock.mockResolvedValue({ $metadata: { httpStatusCode: 200 } });
+
+      const res = await probeProvider('s3');
+      expect(res.status).toBe('connected');
+    });
+  });
+
+  describe('smtp probe (F-008)', () => {
+    it('SMTP_PORT ไม่ใช่ตัวเลข → degraded พร้อม endpoint ที่อ่านได้ ไม่ throw', async () => {
+      vi.stubEnv('SMTP_HOST', 'smtp.example.com');
+      vi.stubEnv('SMTP_PORT', 'abc');
+
+      const res = await probeProvider('smtp');
+      expect(res.status).toBe('degraded');
+      expect(res.endpoint).toBe('smtp://smtp.example.com:abc');
+    });
+
+    it('SMTP_PORT เกินช่วง 65535 → degraded ไม่เรียก net.connect', async () => {
+      vi.stubEnv('SMTP_HOST', 'smtp.example.com');
+      vi.stubEnv('SMTP_PORT', '70000');
+
+      const res = await probeProvider('smtp');
+      expect(res.status).toBe('degraded');
     });
   });
 

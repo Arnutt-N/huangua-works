@@ -155,7 +155,16 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
     });
     expect(JSON.stringify(failed)).not.toContain(rawLast);
 
-    // § recovery กับ target ที่เปลี่ยน — ชุดที่ LINE รับแล้วต้องไม่ยิงซ้ำ
+    // § F-004: batch 2 ถูกปฏิเสธถาวร (500 ครบ attempts) → สถานะ failed เป็น terminal
+    //   recovery กับ target ที่เปลี่ยนต้องไม่ยิงซ้ำชุดที่ LINE รับแล้ว และไม่ไม่ replay ชุดที่ failed แล้ว
+    const persistedBefore = await db
+      .select()
+      .from(chatBroadcastBatches)
+      .where(eq(chatBroadcastBatches.broadcastId, broadcastId));
+    const statusBefore = new Map(persistedBefore.map((b) => [b.batchIndex, b.status]));
+    expect(statusBefore.get(0)).toBe('accepted');
+    expect(statusBefore.get(1)).toBe('failed');
+
     const callsBeforeReplay = multicastMock.mock.calls.length;
     await db
       .update(chatBroadcasts)
@@ -168,19 +177,9 @@ describe('sendBroadcast · counters/hash บนฐานจริง', () => {
 
     await sendBroadcast(broadcastId);
 
+    // § batch 1 (failed) ถูกข้าม — ไม่มีการเรียก multicast ใหม่ในรอบ recovery
     const replayCalls = multicastMock.mock.calls.slice(callsBeforeReplay);
-    expect(replayCalls).toHaveLength(3);
-    expect(replayCalls.every((call) => (call[0] as string[]).length === 1)).toBe(true);
-    expect(replayCalls.every((call) => call[2] === calls[3]?.[2])).toBe(true);
-
-    const persisted = await db
-      .select()
-      .from(chatBroadcastBatches)
-      .where(eq(chatBroadcastBatches.broadcastId, broadcastId));
-    expect(persisted).toHaveLength(2);
-    const statusesByIndex = new Map(persisted.map((b) => [b.batchIndex, b.status]));
-    expect(statusesByIndex.get(0)).toBe('accepted');
-    expect(statusesByIndex.get(1)).toBe('pending');
+    expect(replayCalls).toHaveLength(0);
   }, 60_000);
 
   it('error ถาวร → บันทึก attempts จริง = 1 ไม่ใช่ค่ากำหนดสูงสุด', async () => {

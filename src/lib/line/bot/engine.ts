@@ -228,6 +228,8 @@ export async function processWebhookEvents(
   const result = { attempted: 0, done: 0, retried: 0, failed: 0, deferred: 0, expired: 0, replyAuthFailed: 0, replyAmbiguous: 0, lostOwnership: 0 };
   const drainCap = budgetMs !== undefined ? Math.min(budgetMs, CLAIM_LEASE_MS) : CLAIM_LEASE_MS;
   const drainDeadline = Date.now() + drainCap;
+  // § F-003: claim ต้องไม่เกินเวลาที่เหลือ — จำนวนแถวที่ claim ถูกจำกัดด้วยเพดานเดียวกับ headroom
+  //   (ทุกแถวที่ claim จะถูกประมวลผลจนจบ; แถวท้ายจึงต้องพอดีกับ budget ไม่ใช่เริ่มหลังเลย deadline)
   // § เพดานต่อแถวสำหรับเทียบ headroom — ค่าคงที่ ไม่ใช่สถิติ เพื่อให้เทสต์กำหนดเวลาได้
   const ESTIMATED_ROW_MS = 5_000;
   const hasHeadroomForRow = () => drainDeadline - Date.now() >= ESTIMATED_ROW_MS;
@@ -395,18 +397,20 @@ async function dispatchReply(
     const status = error instanceof LineApiError ? error.status : undefined;
     if (status === 401 || status === 403) {
       // § error ระดับบริการ ไม่ใช่ token หมดอายุ — ต้องเห็นใน log/ผลรวมแยกจาก expired
+      // § F-007: บันทึก reply_state='auth_failed' — เหตุผลต้องไม่หายหลัง log หมดอายุ
       console.error('[line-webhook] reply rejected: channel auth/permission', { id: row.id, status });
-      return await expireReply(row.id, owner) ? 'reply-auth-failed' : 'lost-ownership';
+      return await expireReply(row.id, owner, 'auth_failed') ? 'reply-auth-failed' : 'lost-ownership';
     }
     if (status === 400 && row.attempts > 1) {
       // § attempts > 1 = เคย claim มาก่อน: คำขอแรกอาจถูก LINE รับไปแล้วแต่ checkpoint (markDone) ล้ม
       //   token ใช้ได้ครั้งเดียว จึงแยกจาก token หมดอายุไม่ได้ — รายงานว่าผลไม่แน่ชัด ห้ามส่งซ้ำ
+      // § F-007: บันทึก reply_state='ambiguous'
       console.error('[line-webhook] reply token already used after an unrecorded first send — outcome ambiguous', { id: row.id, attempts: row.attempts });
-      return await expireReply(row.id, owner) ? 'reply-ambiguous' : 'lost-ownership';
+      return await expireReply(row.id, owner, 'ambiguous') ? 'reply-ambiguous' : 'lost-ownership';
     }
     if (status === 400) {
       console.error('[line-webhook] reply token unusable', { id: row.id, status });
-      return await expireReply(row.id, owner) ? 'expired' : 'lost-ownership';
+      return await expireReply(row.id, owner, 'expired') ? 'expired' : 'lost-ownership';
     }
     throw error;
   }

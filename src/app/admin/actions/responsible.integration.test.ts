@@ -230,7 +230,8 @@ describe('deleteResponsible', () => {
     });
 
     const denied = await deleteResponsible({ error: null }, form({ raw: RAW_A }));
-    expect(denied.error).toContain('ลบ mapping นี้ไม่ได้');
+    // § ข้อความจริงของ deleteResponsible คือ 'ลบรายการเชื่อมโยงนี้ไม่ได้ ...' (ตรวจสอบกับ responsible.ts)
+    expect(denied.error).toContain('ลบรายการเชื่อมโยงนี้ไม่ได้');
     expect((await getMap(RAW_A)).raw).toBe(RAW_A);
 
     await db.delete(cases).where(eq(cases.id, caseId));

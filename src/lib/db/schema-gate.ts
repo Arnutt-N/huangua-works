@@ -47,7 +47,7 @@ export interface Catalog {
 
 export type Expectation =
   | { kind: 'column'; table: string; name: string; dataType: string; notNull: boolean; defaultIncludes?: string }
-  | { kind: 'index'; table: string; name: string; definitionIncludes: string }
+  | { kind: 'index'; table: string; name: string; definitionIncludes: string; unique?: boolean; definitionExcludes?: string }
   | { kind: 'check'; table: string; name: string; column: string; literals: string[] };
 
 export const TARGET_SCHEMA = 'public';
@@ -65,7 +65,8 @@ export const EXPECTATIONS: Expectation[] = [
     table: 'line_webhook_events',
     name: 'line_webhook_events_reply_state_check',
     column: 'reply_state',
-    literals: ['pending', 'none', 'expired'],
+    // § migration 0050 ขยาย CHECK — ต้องตรงกับ schema.ts และ DDL ปลายทาง
+    literals: ['pending', 'none', 'expired', 'auth_failed', 'ambiguous'],
   },
   // § queue_bookings (0022) — คิวหมายเวลาที่ runtime พึ่ง: ตารางต้องอยู่และคอลัมน์หลักตรง type
   { kind: 'column', table: 'queue_bookings', name: 'id', dataType: 'text', notNull: true },
@@ -76,14 +77,15 @@ export const EXPECTATIONS: Expectation[] = [
   // § 0049 index สำหรับรายงานเรื่อง — query reporting พึ่ง partial index เหล่านี้
   { kind: 'index', table: 'cases', name: 'cases_closed_at_closed_idx', definitionIncludes: '(closed_at) WHERE' },
   { kind: 'index', table: 'cases', name: 'cases_due_date_idx', definitionIncludes: '(due_date) WHERE' },
-];
-
-/** § migration ที่โค้ดปัจจุบันพึ่ง — ledger ของ env ที่ migrate จริงต้องมี hash ของไฟล์เหล่านี้ */
-export const REQUIRED_MIGRATION_TAGS = [
-  '0022_queue_bookings',
-  '0046_case_notifications_sent_channels',
-  '0047_chat_broadcast_batches_resolved_count',
-  '0049_case_reporting_indexes',
+  // § F-002: partial unique index ที่ขั้นบันทึกการจองพึ่งตัดสินการชนกัน — ต้องยืนยัน uniqueness + predicate
+  {
+    kind: 'index',
+    table: 'queue_bookings',
+    name: 'queue_bookings_date_slot_category_idx',
+    definitionIncludes: 'UNIQUE INDEX queue_bookings_date_slot_category_idx ON public.queue_bookings USING btree (category, booking_date, slot) WHERE',
+    unique: true,
+    definitionExcludes: "<> 'cancelled'",
+  },
 ];
 
 /**
@@ -144,6 +146,13 @@ function checkExpectation(e: Expectation, catalog: Catalog): string | null {
     //   แต่ planner ไม่ใช้และ uniqueness ไม่บังคับ — pg_indexes ไม่รายงานจึงต้องอ่าน pg_index และเก็บเป็น valid
     if (idx.valid === false) return `${label} (index) ไม่ valid — สร้างไม่สำเร็จหรืออยู่ระหว่างสร้าง`;
     if (!idx.definition.includes(e.definitionIncludes)) return `${label} นิยามเป็น ${idx.definition} ต้องมี ${e.definitionIncludes}`;
+    // § F-002: partial unique index ต้องเป็น UNIQUE จริง และ predicate ต้องยกเว้นแถวยกเลิก (ไม่ใช่แค่มีคำว่า WHERE)
+    if (e.unique === true && !/\bUNIQUE\s+INDEX\b/i.test(idx.definition)) {
+      return `${label} (index) ต้องเป็น UNIQUE INDEX แต่เป็น ${idx.definition}`;
+    }
+    if (e.definitionExcludes && !idx.definition.includes(e.definitionExcludes)) {
+      return `${label} (index) predicate ต้องมี ${e.definitionExcludes} — นิยามเป็น ${idx.definition}`;
+    }
     return null;
   }
   const con = catalog.constraints.find((c) => c.schema === TARGET_SCHEMA && c.table === e.table && c.name === e.name);
@@ -210,7 +219,6 @@ export function evaluateSchema({ catalog, requiredMigrations, journal, mode }: G
         const createdAt = newestByHash.get(m.hash);
         if (when === undefined || createdAt === undefined) continue;
         // § F1 signature: created_at เก่ากว่า journal when ปัจจุบัน = ledger ลงด้วย journal รุ่นเดิม
-        //   (ค่าสูงกว่าไม่นับ — high-water check ด้านล่างจับกรณีค้างเอง)
         if (createdAt < when) {
           problems.push(
             `${RECONCILE_MARKER}ledger time for tag ${m.tag} is older than current journal when `
@@ -218,6 +226,24 @@ export function evaluateSchema({ catalog, requiredMigrations, journal, mode }: G
             + '(แก้ไข created_at ให้ตรงกับ when ปัจจุบัน ก่อนรัน migrate)'
             + ' — มิฉะนั้น runner จะ apply migration นี้ซ้ำและชน DDL เดิม',
           );
+        }
+        // § F-002: created_at สูงกว่า when = ledger ถูกแก้ไม่ตรง journal; runner จะข้าม migration ถัดไปตามขอบเวลา
+        //   (เดิม gate ยอมรับค่านี้โดยไม่รายงาน)
+        if (createdAt > when) {
+          problems.push(
+            `${RECONCILE_MARKER}ledger time for tag ${m.tag} is newer than current journal when `
+            + `(created_at ${createdAt}, when ${when}) — ledger ไม่ตรง journal; `
+            + 'แถวนี้จะทำให้ runner ข้าม migration ถัดไป (แก้ created_at ให้ตรง when ก่อนรัน migrate)',
+          );
+        }
+      }
+      // § F-002: ledger row ที่ hash ไม่ตรง journal ใด ๆ = ประวัติ migration ที่ไม่มีใน repo (แก้มือ/หลุด branch)
+      if (journal && journal.length > 0) {
+        const knownHashes = new Set(requiredMigrations.map((m) => m.hash));
+        const extras = catalog.ledger.filter((r) => !knownHashes.has(r.hash));
+        if (extras.length > 0) {
+          checked++;
+          problems.push(`ledger มี ${extras.length} แถวที่ hash ไม่ตรงกับ migration ใน journal — ประวัติที่ไม่รู้จัก`);
         }
       }
 

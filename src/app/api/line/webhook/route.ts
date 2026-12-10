@@ -72,6 +72,9 @@ async function readWebhookBody(
 }
 
 export async function POST(request: Request) {
+  // § F-003: deadline นับจาก request ถึงจุดนี้ (ก่อนอ่าน body/enqueue) — เวลาอ่าน body และ insert
+  //   กิน budget เดียวกัน มิฉะนั้น drain อาจเริ่มหลังงบหมดแล้วและครอง lease เกิน LINE timeout
+  const receivedAtMs = Date.now();
   const read = await readWebhookBody(request);
   if (!read.ok) return read.response;
   const body = read.text;
@@ -140,6 +143,8 @@ export async function POST(request: Request) {
   // § inline processing ตาม timestamp แล้ว id (processWebhookEvents จัดลำดับให้)
   // § F7 — จำกัดด้วยเวลาที่ request นี้มี ไม่ใช่ drain จนหมดคิว: เกินเพดานแล้วหยุด claim รอบใหม่
   //   งานที่เหลือยัง pending ให้ cron ping หยิบต่อ
-  const outcome = supported.length > 0 ? await processWebhookEvents(supported.length, undefined, WEBHOOK_INLINE_DRAIN_BUDGET_MS) : null;
+  // § F-003: budget ที่ส่งต่อคือ "เวลาที่เหลือจริง" จาก receivedAt — งานที่เหลือจะไม่เริ่มหลังเลย deadline
+  const remainingBudgetMs = Math.max(0, WEBHOOK_INLINE_DRAIN_BUDGET_MS - (Date.now() - receivedAtMs));
+  const outcome = supported.length > 0 ? await processWebhookEvents(supported.length, undefined, remainingBudgetMs) : null;
   return NextResponse.json({ ok: true, ignored: ignoredCount, ...outcome });
 }

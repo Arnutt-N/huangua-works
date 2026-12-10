@@ -88,11 +88,14 @@ async function probeS3(): Promise<ProbeResult> {
       optional: true,
     };
   }
+  // § F-013: endpoint มี reason ต่อท้ายเมื่อ degraded — detail จึงบอกสาเหตุจริง (สิทธิ์ vs เชื่อมต่อ)
   return {
     name: 'S3 Storage',
     status: status === 'connected' ? 'ok' : 'error',
     latencyMs: Date.now() - start,
-    detail: status === 'connected' ? endpoint : `เชื่อมต่อ ${endpoint} ไม่ได้`,
+    detail: status === 'connected'
+      ? endpoint
+      : `เชื่อมต่อ ${endpoint} ไม่ได้ — ตรวจสอบ credentials/สิทธิ์ต่อ bucket ที่แอปใช้`,
     optional: true,
   };
 }

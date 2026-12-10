@@ -56,8 +56,9 @@ describe('Users Server Actions Error Handling', () => {
     const formData = new FormData();
     formData.append('userId', 'target-user-1');
 
+    // § F-011: lookup อยู่ใน transaction เดียวกับการเขียน — getDb ล้มจึงเป็น error เดียวกัน
     const res = await toggleUserActive({ error: null }, formData);
-    expect(res.error).toBe('เกิดข้อผิดพลาดในการตรวจสอบข้อมูลผู้ใช้');
+    expect(res.error).toBe('เกิดข้อผิดพลาดในการอัปเดต');
   });
 
   it('updateUserRole คืนข้อผิดพลาดอย่างปลอดภัยเมื่อค้นหาผู้ใช้ล้มเหลว', async () => {

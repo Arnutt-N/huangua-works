@@ -9,11 +9,15 @@ export type SnapshotValues = Omit<typeof caseStatsDaily.$inferInsert, 'id' | 'da
  * § F10 — cron stats-refresh ที่รันซ้อนกัน: งานที่ "อ่าน aggregate ก่อน" แต่ "เขียนทีหลัง"
  *   เคยทับ snapshot ที่ใหม่กว่าด้วยยอดเก่าและประทับ refreshedAt ที่ดูสดกว่า
  *
- * guard นี้ใช้ read-time marker (เวลาที่เริ่มอ่าน aggregate) ไม่ใช่เวลาที่เขียน:
- * เขียนแถวของวันนี้ได้เฉพาะเมื่อแถวเดิมยังไม่ใหม่กว่า read time ของรอบนี้
+ * § F-006: read-time marker ต้องเป็นเวลาที่ "ฐานข้อมูลอ่าน" (`now()` ใน statement เดียวกับ aggregate)
+ *   ไม่ใช่เวลาที่แอปอ่านก่อนส่ง query — คำสั่งอาจค้างใน pool แล้วเริ่มอ่านจริงทีหลัง
+ *   marker `statement_timestamp()` ใน aggregate query คือเวลาที่ statement เริ่มบน server
+ *   ซึ่งตรงกับลำดับการอ่านจริง และไม่ขึ้นกับนาฬิกา/clock skew ของ app worker
+ *
+ * guard นี้ใช้ read-time marker เดียวกัน: เขียนแถวของวันนี้ได้เฉพาะเมื่อแถวเดิมยังไม่ใหม่กว่า
  * (แถวเดิม refreshedAt เท่ากันถือว่าไม่ใหม่กว่า → เขียนทับได้ เพราะข้อมูลอายุเท่ากัน)
  *
- * § refreshedAt ที่ route เก็บต้องมาจาก readStartedAt เดียวกัน — ตัวเลขบน dashboard
+ * § refreshedAt ที่ route เก็บต้องมาจาก marker เดียวกัน — ตัวเลขบน dashboard
  *   จึงบอกอายุข้อมูลจริง ไม่ใช่เวลาที่เขียน (ดู route stats-refresh)
  * § กติกาเดียวกับ SQL ด้านล่าง แยกเป็น pure function เพื่อทดสอบสอง worker ได้โดยไม่มี Postgres
  */

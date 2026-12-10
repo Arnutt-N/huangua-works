@@ -3,7 +3,11 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 let client: S3Client | null = null;
 
-function getS3(): S3Client {
+/**
+ * § F-013: singleton เดียวกับที่ upload/read ใช้ — probe ต้อง reuse เพื่อไม่สร้าง S3Client
+ *   (พร้อม https agent/handles) ใหม่ทุกครั้งที่เปิดหน้า health แล้วทิ้งไป
+ */
+export function getS3(): S3Client {
   if (client) return client;
   client = new S3Client({
     endpoint: process.env.S3_ENDPOINT,

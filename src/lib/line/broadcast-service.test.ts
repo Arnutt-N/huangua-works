@@ -593,7 +593,8 @@ describe('sendBroadcast · targeted multicast', () => {
       { id: 'bsubset', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
       { 'pk-2': 'U2' },
     );
-    batches.push({ id: 'subset-b0', broadcastId: 'bsubset', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 1, nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() });
+    // § F-005: แถวที่เขียนโดยโค้ดใหม่มี resolvedFingerprint ของ subset ที่ส่งจริง (U2)
+    batches.push({ id: 'subset-b0', broadcastId: 'bsubset', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k', status: 'pending', attempts: 1, resolvedCount: 1, resolvedFingerprint: [hash('U2')], firstAttemptAt: new Date(), nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() });
     vi.mocked(getDb).mockResolvedValue(db as never);
     multicastMock.mockResolvedValueOnce({ replayed: true });
 
@@ -786,6 +787,133 @@ describe('F3 · attempts ถูกบันทึกก่อน LINE รับ 
 
     expect(multicastMock).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ kind: 'failed' });
+  });
+});
+
+describe('F-001/F-004/F-005 · evidence time, terminal batch status, membership fingerprint', () => {
+  it('F-001: defer เขียน updatedAt ใหม่แล้ว TTL ยังนับจาก firstAttemptAt (key ยังไม่หมดอายุ → replay ต่อ)', async () => {
+    // § marker คำขอแรกเมื่อ 20 ชม.ก่อน (firstAttemptAt) แต่ defer เพิ่งเขียน updatedAt เมื่อครู่นี้
+    //   เดิมใช้ updatedAt เป็น firstSendAt → TTL ยังไม่ครบทั้งที่ใกล้ 24 ชม.; ตอนนี้ต้องใช้ firstAttemptAt
+    const firstAttemptAt = new Date(Date.now() - 20 * 60 * 60 * 1000);
+    const { db, batches } = dbStub({ id: 'tage', content: [], target: 'all' });
+    batches.push({
+      id: 'age2-b0', broadcastId: 'tage', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null,
+      createdAt: new Date(Date.now() - 30 * 60 * 60 * 1000),
+      updatedAt: new Date(),
+      ...(firstAttemptAt ? { firstAttemptAt } : {}),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+    broadcastMock.mockResolvedValueOnce({ replayed: true });
+
+    await sendBroadcast('tage');
+
+    // § ยังอยู่ใน TTL (20 ชม. < 24 ชม.) → replay ด้วย key เดิมได้ ไม่ใช่ failed
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('F-001: firstAttemptAt เกิน 24 ชม. แม้ updatedAt ใหม่ → หยุดส่ง ไม่ replay ด้วย key ที่หมดอายุ', async () => {
+    const { db, batches } = dbStub({ id: 'tage2', content: [], target: 'all' });
+    batches.push({
+      id: 'age3-b0', broadcastId: 'tage2', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null,
+      createdAt: new Date(Date.now() - 40 * 60 * 60 * 1000),
+      updatedAt: new Date(), // defer เพิ่งเขียนเมื่อครู่นี้
+      firstAttemptAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    followerMock.mockResolvedValue({ userIds: [] });
+
+    const outcome = await sendBroadcast('tage2');
+
+    expect(broadcastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
+  });
+
+  it('F-004: batch A failed ถาวร + batch B defer → รอบถัดไปไม่ยิง A ซ้ำ และยอดสรุปยังเก็บเหตุผล A', async () => {
+    const { db, batches } = dbStub(
+      { id: 'bterm', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U2' },
+    );
+    batches.push(
+      { id: 'A', broadcastId: 'bterm', batchIndex: 0, recipientIds: ['pk-1'], recipientHashes: [hash('U1')], retryKey: 'kA', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() },
+      { id: 'B', broadcastId: 'bterm', batchIndex: 1, recipientIds: ['pk-2'], recipientHashes: [hash('U2')], retryKey: 'kB', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: new Date(Date.now() + 60_000), createdAt: new Date(), updatedAt: new Date() },
+    );
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockRejectedValueOnce(permanent400());
+
+    const first = await sendBroadcast('bterm');
+    expect(first.kind).toBe('deferred');
+    expect(batches.find((b) => b.id === 'A')).toMatchObject({ status: 'failed' });
+
+    multicastMock.mockClear();
+    multicastMock.mockResolvedValue(undefined);
+    const next = dbStub(
+      { id: 'bterm', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U2' },
+    );
+    next.batches.push(
+      { id: 'A', broadcastId: 'bterm', batchIndex: 0, recipientIds: ['pk-1'], recipientHashes: [hash('U1')], retryKey: 'kA', status: 'failed', attempts: 1, resolvedCount: null, lastError: 'second failure', nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date() },
+      { id: 'B', broadcastId: 'bterm', batchIndex: 1, recipientIds: ['pk-2'], recipientHashes: [hash('U2')], retryKey: 'kB', status: 'pending', attempts: 0, resolvedCount: null, nextAttemptAt: new Date(Date.now() + 60_000), createdAt: new Date(), updatedAt: new Date() },
+    );
+    vi.mocked(getDb).mockResolvedValue(next.db as never);
+    const second = await sendBroadcast('bterm');
+    expect(second.kind).toBe('deferred');
+    expect(multicastMock).not.toHaveBeenCalled();
+  });
+
+  it('F-005: จำนวนเท่ากันแต่คนละคนหลัง fingerprint → ปฏิเสธทั้งชุด ไม่ replay ให้ผู้รับผิด', async () => {
+    // § คำขอแรกส่ง U2 (fingerprint=[hash(U2)]); รอบกู้ resolve ได้ U9 คนเดียว — จำนวนเท่าแต่ fingerprint ไม่ตรง
+    const { db, batches } = dbStub(
+      { id: 'bfp', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-2': 'U9' },
+    );
+    batches.push({
+      id: 'fp-b0', broadcastId: 'bfp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: 1, resolvedFingerprint: [hash('U2')], firstAttemptAt: new Date(), nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date(),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('bfp');
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
+  });
+
+  it('F-005: fingerprint ตรงทุกตำแหน่ง → replay subset เดิมได้ (regression คงพฤติกรรมเดิม)', async () => {
+    const { db, batches } = dbStub(
+      { id: 'bfpok', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-2': 'U2' },
+    );
+    batches.push({
+      id: 'fpok-b0', broadcastId: 'bfpok', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: 1, resolvedFingerprint: [hash('U2')], firstAttemptAt: new Date(), nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date(),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    multicastMock.mockResolvedValueOnce({ replayed: true });
+
+    const outcome = await sendBroadcast('bfpok');
+
+    expect(multicastMock).toHaveBeenCalledExactlyOnceWith(['U2'], [], 'k');
+    expect(outcome).toMatchObject({ kind: 'sent', successCount: 1 });
+  });
+
+  it('F-005: legacy resolvedCount>0 แต่ไม่มี fingerprint → fail closed (ไม่เดาชุดเดิม)', async () => {
+    const { db, batches } = dbStub(
+      { id: 'blegacyfp', content: [], target: { kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] } },
+      { 'pk-1': 'U1', 'pk-2': 'U2' },
+    );
+    batches.push({
+      id: 'legacyfp-b0', broadcastId: 'blegacyfp', batchIndex: 0, recipientIds: ['pk-1', 'pk-2'], recipientHashes: [hash('U1'), hash('U2')], retryKey: 'k',
+      status: 'pending', attempts: 1, resolvedCount: 2, nextAttemptAt: null, createdAt: new Date(), updatedAt: new Date(),
+    });
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const outcome = await sendBroadcast('blegacyfp');
+
+    expect(multicastMock).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('failed');
   });
 });
 
