@@ -239,8 +239,10 @@ export async function GET(req: NextRequest) {
           previousClosed: prev.totalClosed,
           previousRejected: prev.totalRejected,
           previousInProgress: prev.totalInProgress,
-          nextMetadata: { ...oldMeta, dayVersion: BANGKOK_DAY_VERSION, reconciledAt: nowIso, statusCounts: preservedCounts },
-          metadataPatch: { dayVersion: BANGKOK_DAY_VERSION, reconciledAt: nowIso, statusCounts: preservedCounts },
+          // § ห้ามแปะ dayVersion ให้แถว legacy ที่ไม่มี totalCases — deriveDashboardKpis จะอ่านเป็น
+          //   daily snapshot แล้วรวม statusCounts 4 ก้อนได้ต่ำกว่าจริง (thermos #1)
+          nextMetadata: { ...oldMeta, reconciledAt: nowIso, statusCounts: preservedCounts },
+          metadataPatch: { reconciledAt: nowIso, statusCounts: preservedCounts },
           legacy: true,
           preserveStatusCounts: storedCounts !== null,
         });

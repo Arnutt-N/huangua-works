@@ -197,9 +197,6 @@ describe('F-010 · deriveDashboardKpis — KPI มาจาก dataset เดี
     const kpis = deriveDashboardKpis(
       {
         metadata: { totalCases: 42, dayVersion: 3, statusCounts: { received: 4, closed: 9, rejected: 2, inProgress: 5 } },
-        totalReceived: 2,
-        totalInProgress: 5,
-        totalClosed: 1,
       },
       { received: 100, in_progress: 50, closed: 7 },
     );
@@ -208,25 +205,22 @@ describe('F-010 · deriveDashboardKpis — KPI มาจาก dataset เดี
       totalInProgress: 5,
       totalClosed: 9,
       resolutionRate: Math.round((9 / 42) * 100),
-      source: 'snapshot',
     });
   });
 
   it('ไม่มี snapshot → live ชุดเดียวทั้ง KPI (ไม่ผสม fallback รายการ)', () => {
     const kpis = deriveDashboardKpis(null, { received: 6, assigned: 2, closed: 3, rejected: 1 });
-    expect(kpis.source).toBe('live');
     expect(kpis.totalReceived).toBe(12);
     expect(kpis.totalClosed).toBe(3);
     // § OPEN_STATUSES รวม received/assigned/in_progress ฯลฯ — live = 6 + 2 = 8
     expect(kpis.totalInProgress).toBe(8);
   });
 
-  it('metadata รุ่นเก่าไม่มี totalCases → ใช้ผลรวม statusCounts ไม่ใช่ statusCounts.received', () => {
+  it('snapshot รุ่นเก่าไม่มี totalCases และไม่ใช่ daily → fallback live ทั้งชุด (statusCounts รวมกลับไม่ได้)', () => {
     const kpis = deriveDashboardKpis(
-      { metadata: { statusCounts: { received: 4, closed: 9, inProgress: 5 } }, totalReceived: 2, totalInProgress: 5, totalClosed: 1 },
-      { received: 0 },
+      { metadata: { statusCounts: { received: 4, closed: 9, inProgress: 5 } } },
+      { received: 6, assigned: 2, closed: 3, rejected: 1 },
     );
-    expect(kpis.totalReceived).toBe(18);
-    expect(kpis.source).toBe('snapshot');
+    expect(kpis.totalReceived).toBe(12);
   });
 });

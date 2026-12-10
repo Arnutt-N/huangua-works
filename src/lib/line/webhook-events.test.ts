@@ -217,7 +217,6 @@ describe('webhook-events · lease ownership', () => {
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'auth_failed' }));
     expect(await expireReply('event-2', 'owner-1', 'ambiguous')).toBe(true);
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'ambiguous' }));
-    // ค่าเริ่มต้นยังเป็น expired สำหรับ token หมดอายุจริง
     expect(await expireReply('event-3', 'owner-1')).toBe(true);
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ replyState: 'expired' }));
   });

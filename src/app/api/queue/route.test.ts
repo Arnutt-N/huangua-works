@@ -90,7 +90,7 @@ describe('POST /api/queue', () => {
     process.env.CID_HMAC_KEY = 'mock-cid-hmac-key-minimum-32-chars-long';
     process.env.LINE_ID_HMAC_KEY = 'mock-line-id-key-minimum-32-chars-long';
     vi.mocked(checkRateLimit).mockResolvedValue({ allowed: true, remaining: 10, reset: 0 });
-    vi.mocked(sendQueueBookingConfirmation).mockResolvedValue(true);
+    vi.mocked(sendQueueBookingConfirmation).mockResolvedValue('sent');
   });
 
   it('คืน 429 เมื่อถูกจำกัดอัตราคำขอ (rate limit)', async () => {

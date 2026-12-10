@@ -819,7 +819,7 @@ describe('F-001/F-004/F-005 · evidence time, terminal batch status, membership 
       id: 'age3-b0', broadcastId: 'tage2', batchIndex: 0, recipientIds: null, recipientHashes: ['all'], retryKey: 'k',
       status: 'pending', attempts: 1, resolvedCount: null, nextAttemptAt: null,
       createdAt: new Date(Date.now() - 40 * 60 * 60 * 1000),
-      updatedAt: new Date(), // defer เพิ่งเขียนเมื่อครู่นี้
+      updatedAt: new Date(),
       firstAttemptAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
     });
     vi.mocked(getDb).mockResolvedValue(db as never);

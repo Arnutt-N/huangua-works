@@ -47,7 +47,7 @@ export interface Catalog {
 
 export type Expectation =
   | { kind: 'column'; table: string; name: string; dataType: string; notNull: boolean; defaultIncludes?: string }
-  | { kind: 'index'; table: string; name: string; definitionIncludes: string; unique?: boolean; definitionExcludes?: string }
+  | { kind: 'index'; table: string; name: string; definitionIncludes: string; predicateIncludes?: string }
   | { kind: 'check'; table: string; name: string; column: string; literals: string[] };
 
 export const TARGET_SCHEMA = 'public';
@@ -59,6 +59,11 @@ export const EXPECTATIONS: Expectation[] = [
   { kind: 'column', table: 'case_notifications', name: 'sent_channels', dataType: 'jsonb', notNull: true, defaultIncludes: "'[]'::jsonb" },
   { kind: 'index', table: 'case_notifications', name: 'case_notifications_due_idx', definitionIncludes: '(status, next_attempt_at)' },
   { kind: 'column', table: 'chat_broadcast_batches', name: 'resolved_count', dataType: 'integer', notNull: false },
+  // § migration 0050 — runtime อ่านคอลัมน์นี้ตัดสิน TTL/fingerprint ของ batch; ขาด = ส่ง broadcast ล้ม
+  { kind: 'column', table: 'chat_broadcast_batches', name: 'first_attempt_at', dataType: 'timestamp without time zone', notNull: false },
+  { kind: 'column', table: 'chat_broadcast_batches', name: 'resolved_fingerprint', dataType: 'jsonb', notNull: false },
+  // § migration 0051 — outbox worker อ่าน/เขียนคอลัมน์นี้; ขาด = cron queue-notify 500
+  { kind: 'column', table: 'queue_bookings', name: 'line_notification_attempts', dataType: 'integer', notNull: true, defaultIncludes: '0' },
   { kind: 'column', table: 'line_webhook_events', name: 'event_timestamp', dataType: 'bigint', notNull: true },
   {
     kind: 'check',
@@ -83,8 +88,7 @@ export const EXPECTATIONS: Expectation[] = [
     table: 'queue_bookings',
     name: 'queue_bookings_date_slot_category_idx',
     definitionIncludes: 'UNIQUE INDEX queue_bookings_date_slot_category_idx ON public.queue_bookings USING btree (category, booking_date, slot) WHERE',
-    unique: true,
-    definitionExcludes: "<> 'cancelled'",
+    predicateIncludes: "<> 'cancelled'",
   },
 ];
 
@@ -146,12 +150,9 @@ function checkExpectation(e: Expectation, catalog: Catalog): string | null {
     //   แต่ planner ไม่ใช้และ uniqueness ไม่บังคับ — pg_indexes ไม่รายงานจึงต้องอ่าน pg_index และเก็บเป็น valid
     if (idx.valid === false) return `${label} (index) ไม่ valid — สร้างไม่สำเร็จหรืออยู่ระหว่างสร้าง`;
     if (!idx.definition.includes(e.definitionIncludes)) return `${label} นิยามเป็น ${idx.definition} ต้องมี ${e.definitionIncludes}`;
-    // § F-002: partial unique index ต้องเป็น UNIQUE จริง และ predicate ต้องยกเว้นแถวยกเลิก (ไม่ใช่แค่มีคำว่า WHERE)
-    if (e.unique === true && !/\bUNIQUE\s+INDEX\b/i.test(idx.definition)) {
-      return `${label} (index) ต้องเป็น UNIQUE INDEX แต่เป็น ${idx.definition}`;
-    }
-    if (e.definitionExcludes && !idx.definition.includes(e.definitionExcludes)) {
-      return `${label} (index) predicate ต้องมี ${e.definitionExcludes} — นิยามเป็น ${idx.definition}`;
+    // § F-002: predicate ต้องยกเว้นแถวยกเลิกจริง (ไม่ใช่แค่มีคำว่า WHERE) — UNIQUE อยู่ใน definitionIncludes แล้ว
+    if (e.predicateIncludes && !idx.definition.includes(e.predicateIncludes)) {
+      return `${label} (index) predicate ต้องมี ${e.predicateIncludes} — นิยามเป็น ${idx.definition}`;
     }
     return null;
   }
