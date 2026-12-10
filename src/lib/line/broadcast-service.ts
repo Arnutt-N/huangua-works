@@ -400,9 +400,9 @@ async function deliverPreparedBatches(
       } else if (batch.recipientIds === null) {
         if (priorAttempts === 0) {
           // § marker ก่อนยิง (F3) — crash หลัง LINE รับแต่ก่อน checkpoint ต้องเหลือ attempts > 0 ให้รอบกู้เห็น
-          // § F-001: firstAttemptAt เขียนครั้งเดียวตรงนี้ — TTL ของ retry key นับจากเวลานี้เท่านั้น
+          // § F-001: firstAttemptAt เขียนครั้งเดียวตรงนี้ (preserve ค่าเดิมถ้ามี) — TTL นับจากเวลานี้เท่านั้น
           const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
-            tx.update(chatBroadcastBatches).set({ attempts: 1, firstAttemptAt: new Date(), updatedAt: new Date() })
+            tx.update(chatBroadcastBatches).set({ attempts: 1, firstAttemptAt: batch.firstAttemptAt ?? new Date(), updatedAt: new Date() })
               .where(and(eq(chatBroadcastBatches.id, batch.id), eq(chatBroadcastBatches.status, 'pending')))));
           if (!recorded.owned) return { kind: 'skipped-not-claimable' };
         }
@@ -456,14 +456,14 @@ async function deliverPreparedBatches(
           // § marker ก่อนยิง (F3): ครั้งแรกเขียน resolvedCount + attempts=1 พร้อมกัน — ถ้า LINE รับแต่ตอบกลับไม่ถึง
           //   รอบ retry ที่ได้ 409 ใช้จำนวนของคำขอแรก และรอบกู้ที่ attempts > 0 ใช้เวลาของ marker ตัดสิน TTL
           if (priorRequestCount === null || priorAttempts === 0) {
-            // § F-001: firstAttemptAt เขียนครั้งเดียวพร้อม marker — ห้ามทับด้วย updatedAt ของรอบหลัง
+            // § F-001: firstAttemptAt เขียนครั้งเดียว (preserve ค่าเดิมถ้ามี) — ห้ามทับด้วย updatedAt ของรอบหลัง
             // § F-005: resolvedFingerprint = hash ของ raw id ที่ส่งจริงตามตำแหน่ง — รอบกู้ต้องเทียบทุกตำแหน่ง
             const recorded = await databaseOperation(() => writeAsOwner(db, id, owner, (tx) =>
               tx.update(chatBroadcastBatches)
                 .set({
                   resolvedCount: priorRequestCount ?? rawIds.length,
                   attempts: priorAttempts + 1,
-                  firstAttemptAt: new Date(),
+                  firstAttemptAt: batch.firstAttemptAt ?? new Date(),
                   resolvedFingerprint: rawIds.map((raw) => recipientHash(raw)),
                   updatedAt: new Date(),
                 })
