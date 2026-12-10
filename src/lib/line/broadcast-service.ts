@@ -354,7 +354,6 @@ async function deliverPreparedBatches(
       legacyEstimated = true;
     }
   }
-  const attemptsById = new Map<string, number>();
   const databaseOperation = async <T>(operation: () => PromiseLike<T>): Promise<T> => {
     try {
       return await operation();
@@ -525,7 +524,6 @@ async function deliverPreparedBatches(
       });
       if (!checkpoint.owned) return { kind: 'skipped-not-claimable' };
       acceptedIds.add(batch.id);
-      attemptsById.set(batch.id, totalAttempts);
       resolvedCountById.set(batch.id, sentCount);
       continue;
     }
@@ -543,7 +541,6 @@ async function deliverPreparedBatches(
       await recordFailedRecipients(tx, id, batch.recipientHashes, Math.max(1, totalAttempts), error);
     });
     if (!failedWrite.owned) return { kind: 'skipped-not-claimable' };
-    attemptsById.set(batch.id, totalAttempts);
     rejected.push({ ...batch, lastError: error.slice(0, 500) });
   }
 

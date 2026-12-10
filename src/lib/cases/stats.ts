@@ -179,11 +179,10 @@ export interface DashboardKpis {
   totalInProgress: number;
   totalClosed: number;
   resolutionRate: number;
-  source: 'snapshot' | 'live';
 }
 
 export function deriveDashboardKpis(
-  latest: { metadata: unknown; totalReceived: unknown; totalInProgress: unknown; totalClosed: unknown } | null | undefined,
+  latest: { metadata: unknown } | null | undefined,
   liveStatusCounts: Partial<Record<CaseStatus, number>>,
 ): DashboardKpis {
   // § ใช้ snapshot เฉพาะเมื่อเป็นยอดสะสมที่สมบูรณ์: มี totalCases หรือเป็น daily snapshot
@@ -202,7 +201,6 @@ export function deriveDashboardKpis(
         totalInProgress: counts.inProgress ?? 0,
         totalClosed,
         resolutionRate: totalCases > 0 ? Math.round((totalClosed / totalCases) * 100) : 0,
-        source: 'snapshot',
       };
     }
   }
@@ -213,7 +211,6 @@ export function deriveDashboardKpis(
     totalInProgress: live.totalInProgress,
     totalClosed: live.totalClosed,
     resolutionRate: live.resolutionRate,
-    source: 'live',
   };
 }
 
