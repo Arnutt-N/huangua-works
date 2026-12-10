@@ -2,6 +2,10 @@ import type { Metadata, Viewport } from 'next';
 import { Noto_Sans_Thai } from 'next/font/google';
 import { Analytics } from '@vercel/analytics/react';
 import { PwaRegister } from '@/components/pwa/pwa-register';
+
+// § dev: Analytics inject script จาก va.vercel-scripts.com ซึ่ง CSP ของโปรเจกต์ไม่ยอมรับ
+//   ทำให้ console error ทุกหน้าใน local — ติดเฉพาะ development ไม่กระทบ production
+const isDev = process.env.NODE_ENV === 'development';
 import { OfflineIndicator } from '@/components/pwa/offline-indicator';
 import { COPY } from '@/lib/copy';
 import '../styles/tokens.css';
@@ -100,7 +104,7 @@ export default function RootLayout({
         <OfflineIndicator />
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:bg-accent-strong focus:px-4 focus:py-2 focus:text-on-accent">ข้ามไปเนื้อหาหลัก</a>
         {children}
-        <Analytics />
+        {!isDev && <Analytics />}
       </body>
     </html>
   );
