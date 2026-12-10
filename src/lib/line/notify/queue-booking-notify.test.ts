@@ -106,44 +106,44 @@ describe('queue-booking-notify', () => {
 
   describe('sendQueueBookingConfirmation', () => {
     it('ส่ง push สำเร็จเมื่อ config และ token ครบถ้วน', () => {
-      return expect(sendQueueBookingConfirmation(sampleBooking)).resolves.toBe(true).then(() => {
+      return expect(sendQueueBookingConfirmation(sampleBooking)).resolves.toBe('sent').then(() => {
         expect(pushMessage).toHaveBeenCalledWith('U1234567890abcdef', expect.any(Array));
       });
     });
 
-    it('คืน false เมื่อไม่มี LINE_CHANNEL_ACCESS_TOKEN', async () => {
+    it("คืน 'failed' เมื่อไม่มี LINE_CHANNEL_ACCESS_TOKEN", async () => {
       delete process.env.LINE_CHANNEL_ACCESS_TOKEN;
       const res = await sendQueueBookingConfirmation(sampleBooking);
-      expect(res).toBe(false);
+      expect(res).toBe('failed');
       expect(pushMessage).not.toHaveBeenCalled();
     });
 
-    it('คืน false เมื่อ lineUserIdEnc เป็น null', async () => {
+    it("คืน 'failed' เมื่อ lineUserIdEnc เป็น null", async () => {
       const res = await sendQueueBookingConfirmation({ ...sampleBooking, lineUserIdEnc: null });
-      expect(res).toBe(false);
+      expect(res).toBe('failed');
       expect(pushMessage).not.toHaveBeenCalled();
     });
 
-    it('คืน false เมื่อ line_notify_enabled ปิดอยู่', async () => {
+    it("คืน 'disabled' เมื่อ line_notify_enabled ปิดอยู่ (ไม่ใช่การส่งที่ล้ม)", async () => {
       vi.mocked(getChatSetting).mockResolvedValue(false);
       const res = await sendQueueBookingConfirmation(sampleBooking);
-      expect(res).toBe(false);
+      expect(res).toBe('disabled');
       expect(pushMessage).not.toHaveBeenCalled();
     });
 
-    it('คืน false เมื่อถอดรหัส lineUserIdEnc ไม่สำเร็จ', async () => {
+    it("คืน 'failed' เมื่อถอดรหัส lineUserIdEnc ไม่สำเร็จ", async () => {
       vi.mocked(decryptLineId).mockImplementation(() => {
         throw new Error('decryption failed');
       });
       const res = await sendQueueBookingConfirmation(sampleBooking);
-      expect(res).toBe(false);
+      expect(res).toBe('failed');
       expect(pushMessage).not.toHaveBeenCalled();
     });
 
-    it('คืน false และไม่ throw เมื่อ pushMessage เกิด error', async () => {
+    it("คืน 'failed' และไม่ throw เมื่อ pushMessage เกิด error", async () => {
       vi.mocked(pushMessage).mockRejectedValue(new Error('LINE API 500'));
       const res = await sendQueueBookingConfirmation(sampleBooking);
-      expect(res).toBe(false);
+      expect(res).toBe('failed');
     });
   });
 

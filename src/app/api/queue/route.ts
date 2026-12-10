@@ -253,7 +253,7 @@ export async function POST(req: NextRequest) {
           .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'pending')))
           .returning({ id: queueBookings.id });
         if (claimed.length === 0) return;
-        const sent = await sendQueueBookingConfirmation({
+        const result = await sendQueueBookingConfirmation({
           id,
           fullName,
           phoneNumber,
@@ -265,13 +265,20 @@ export async function POST(req: NextRequest) {
           villageName,
           lineUserIdEnc,
         });
+        // § write-back ชุดเดียวกับ worker: disabled คืน pending ไม่เผา attempts (คืน attempts ที่ claim เพิ่ม)
+        //   และ fence ด้วย attempts ที่ claim นี้ตั้ง กัน POST ที่ค้างนานเขียนทับ reclaim ของ cron
         await db
           .update(queueBookings)
           .set({
-            lineNotificationStatus: sent ? 'sent' : 'failed',
+            lineNotificationStatus: result === 'sent' ? 'sent' : result === 'disabled' ? 'pending' : 'failed',
+            ...(result === 'disabled' ? { lineNotificationAttempts: 0 } : {}),
             lineNotificationAt: new Date(),
           })
-          .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'sending')));
+          .where(and(
+            eq(queueBookings.id, id),
+            eq(queueBookings.lineNotificationStatus, 'sending'),
+            eq(queueBookings.lineNotificationAttempts, 1),
+          ));
       } catch (err) {
         console.warn('[queue-api] confirmation dispatch failed', err);
       }

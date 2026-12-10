@@ -284,26 +284,27 @@ export function buildQueueStatusUpdateMessage(
 
 /**
  * ส่งข้อความยืนยันการจองคิวทาง LINE (Non-blocking / best-effort)
+ * คืน tri-state: 'disabled' = แอดมินปิด notify (ไม่ใช่การส่งที่ล้ม ห้ามเผา attempts)
  */
 export async function sendQueueBookingConfirmation(
   booking: QueueBookingNotifyTarget,
-): Promise<boolean> {
-  if (!process.env.LINE_CHANNEL_ACCESS_TOKEN) return false;
-  if (!booking.lineUserIdEnc) return false;
+): Promise<'sent' | 'disabled' | 'failed'> {
+  if (!process.env.LINE_CHANNEL_ACCESS_TOKEN) return 'failed';
+  if (!booking.lineUserIdEnc) return 'failed';
 
   try {
     const enabled = await getChatSetting('line_notify_enabled');
-    if (!enabled) return false;
+    if (!enabled) return 'disabled';
 
     const rawLineId = resolveRawLineId(booking.lineUserIdEnc);
-    if (!rawLineId) return false;
+    if (!rawLineId) return 'failed';
 
     const message = buildQueueConfirmationMessage(booking);
     await pushMessage(rawLineId, [message]);
-    return true;
+    return 'sent';
   } catch (err) {
     console.warn('[queue-booking-notify] failed to push confirmation', err);
-    return false;
+    return 'failed';
   }
 }
 
@@ -341,8 +342,16 @@ export async function dispatchPendingQueueBookingNotifications(
   await db
     .update(queueBookings)
     .set({ lineNotificationStatus: 'failed' })
+    // § fence ด้วย stale window — แถว sending ที่เพิ่ง claim โดย worker จริงยังไม่ stale
+    //   ห้ามปิดทับระหว่างที่เขากำลังส่ง (เขาจะ write-back ผลเองใต้ attempts fence)
     .where(and(
-      inArray(queueBookings.lineNotificationStatus, ['pending', 'sending']),
+      or(
+        eq(queueBookings.lineNotificationStatus, 'pending'),
+        and(
+          eq(queueBookings.lineNotificationStatus, 'sending'),
+          lt(queueBookings.lineNotificationAt, staleCutoff),
+        ),
+      ),
       gte(queueBookings.lineNotificationAttempts, QUEUE_NOTIFY_MAX_ATTEMPTS),
     ));
   // § เลือก id ก่อนแบบจำกัดจำนวน แล้ว UPDATE เฉพาะ id เหล่านั้น — UPDATE..LIMIT ไม่มีใน Postgres
