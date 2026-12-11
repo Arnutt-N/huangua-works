@@ -254,6 +254,8 @@ The largest subsystem (`src/lib/line/`, `src/app/api/line/`, `src/app/admin/chat
 
 **Not Vercel Cron** (Hobby tier allows only one run per day). An external scheduler (cron-job.org) calls `/api/cron/*` with `Authorization: Bearer $CRON_SECRET`. Nine jobs: `close-stale`, `cleanup-hashes`, `cleanup-audit-logs`, `stats-refresh`, `broadcast-send`, `case-notifications`, `queue-notify`, `rich-menu-display`, `ping`.
 
+Outbox ของ queue-notify: งานยืนยันการจองคิวส่งแบบ lease transition (`pending → sending`) — POST path claim ก่อนส่งและ cron `dispatchPendingQueueBookingNotifications` รับช่วงเมื่อ process ตายหลัง commit แถวที่ค้างเกิน stale window ถูก reclaim และแถวที่ครบเพดาน attempts ถูก sweep ปิด `failed` ทุก write ต้อง fence บนสถานะปัจจุบันและค่า attempts ที่ตัวเองตั้ง (bulk claim ซ้ำ candidate predicate ใน UPDATE เสมอ)
+
 ### Design tokens and the contrast gate
 
 `src/styles/tokens.css` holds the oklch light/dark palette; `DESIGN.md` is the source spec (blue `oklch(51% 0.16 255)` + gold accent, Thai-first typography). Tailwind v4 — CSS-first config, **no `tailwind.config.ts`**.
