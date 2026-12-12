@@ -87,4 +87,4 @@ e2e/              Playwright specs
 
 ## สถานะล่าสุด
 
-ณ ธันวาคม 2569: ปิดผลตรวจโค้ด pstack ฉบับ 2026-12-06 (R1–R12) และ deferred F-013/F-014 แล้ว merge ผ่าน PR #256, #257, #258 — รวม migration 0050/0051, outbox แจ้งเตือนคิว, schema gate ที่เข้มขึ้น และ audit หลัง merge ของ outbox/stats/broadcast ดูรายละเอียดการเปลี่ยนแปลงใน git log
+ณ ธันวาคม 2569: ปิดผลตรวจโค้ด pstack ฉบับ 2026-12-06 (R1–R12) และ deferred F-013/F-014 แล้ว merge ผ่าน PR #256, #257, #258, #259 — รวม migration 0050/0051, outbox แจ้งเตือนคิว (fencing ทุก transition บนสถานะปัจจุบันและ attempts), schema gate ที่เข้มขึ้น, audit หลัง merge ของ outbox/stats/broadcast และ README ชุดนี้ production ผ่าน `verify-schema` โหมด migrated แล้ว (PASS 69 รายการ) ดูรายละเอียดการเปลี่ยนแปลงใน git log
