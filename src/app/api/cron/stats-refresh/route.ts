@@ -239,10 +239,12 @@ export async function GET(req: NextRequest) {
           previousClosed: prev.totalClosed,
           previousRejected: prev.totalRejected,
           previousInProgress: prev.totalInProgress,
-          // § ห้ามแปะ dayVersion ให้แถว legacy ที่ไม่มี totalCases — deriveDashboardKpis จะอ่านเป็น
-          //   daily snapshot แล้วรวม statusCounts 4 ก้อนได้ต่ำกว่าจริง (thermos #1)
-          nextMetadata: { ...oldMeta, reconciledAt: nowIso, statusCounts: preservedCounts },
-          metadataPatch: { reconciledAt: nowIso, statusCounts: preservedCounts },
+          // § แปะ dayVersion ปัจจุบันได้เพราะคอลัมน์ถูกคำนวณใหม่เป็นยอดรายวันกรุงเทพที่ครบแล้ว
+          //   (ช่วงวันปิดสมบูรณ์ ไม่ใช่ค่าค้างเวอร์ชันเก่า) — กราฟรายวันจึงใช้แถวนี้ได้
+          //   ความปลอดภัยของ KPI ไม่ได้พึ่งการห้าม stamp: deriveDashboardKpis ใช้ snapshot
+          //   เฉพาะเมื่อมี totalCases เท่านั้น แถว legacy ที่ไม่มี totalCases จะ fallback live
+          nextMetadata: { ...oldMeta, reconciledAt: nowIso, dayVersion: BANGKOK_DAY_VERSION, statusCounts: preservedCounts },
+          metadataPatch: { reconciledAt: nowIso, dayVersion: BANGKOK_DAY_VERSION, statusCounts: preservedCounts },
           legacy: true,
           preserveStatusCounts: storedCounts !== null,
         });

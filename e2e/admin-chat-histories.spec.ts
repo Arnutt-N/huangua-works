@@ -94,7 +94,9 @@ async function loginAsSuperadmin(page: Page) {
   await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
   await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: /เข้าระบบ/ }).click();
-  await expect(page).toHaveURL(/\/admin$/, { timeout: 10_000 });
+  // § รอบ launch 2026-12-13 login ค้างเกิน 10 วินาทีหนึ่งรอบ (server action + compile ครั้งแรก
+  //   ใน dev) — เพดาน 30 วินาทีตรงกับงบ cold-compile ที่ playwright.config ระบุ ไม่ใช่พฤติกรรมแอป
+  await expect(page).toHaveURL(/\/admin$/, { timeout: 30_000 });
 }
 
 test.describe('admin chat histories page (read-only)', () => {
@@ -139,11 +141,12 @@ test.describe('admin chat histories page (read-only)', () => {
     await expect(page.getByText(TEST_DISPLAY_NAME)).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole('link', { name: new RegExp(TEST_DISPLAY_NAME) }).click();
-    // § dynamic route นี้เป็นหน้าแรกที่ compile ด้วย Turbopack — default expect timeout 5s สั้นเกิน
-    //   (ต่างจากหน้าอื่นที่ถูก warm ไปแล้วใน run ก่อน); ใช้เพดานชัดเจนตาม test ที่พึ่ง compile
-    await expect(page).toHaveURL(new RegExp(`/admin/chat-histories/${closedConversationId}$`), { timeout: 20_000 });
+    // § dynamic route นี้เป็นหน้าแรกที่ compile ด้วย Turbopack — compile ครั้งแรกในชุดเต็ม
+    //   เกิน 20 วินาทีทั้งสองรอบ launch (URL ยังค้างที่รายการ) ขณะที่รันเดี่ยวผ่าน;
+    //   playwright.config ระบุ cold compile 30-60 วินาที/หน้า จึงตั้งเพดาน URL/message ที่ 60 วินาที
+    await expect(page).toHaveURL(new RegExp(`/admin/chat-histories/${closedConversationId}$`), { timeout: 60_000 });
 
-    await expect(page.getByText(HISTORY_MESSAGE)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(HISTORY_MESSAGE)).toBeVisible({ timeout: 60_000 });
 
     await expect(page.getByLabel('พิมพ์ข้อความ')).toBeHidden();
     await expect(page.getByRole('button', { name: /ส่ง/ })).toBeHidden();

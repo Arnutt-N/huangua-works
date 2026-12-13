@@ -130,15 +130,23 @@ async function runChecks() {
     criticalFailure = true;
   }
 
+  // § รวมตรรกะ FAIL/WARN ของบริการภายนอกไว้ที่เดียว — โหมด production ถือว่าไม่พร้อมทันที ส่วน dev คง WARN/INFO เดิม
+  const reportServiceFailure = (devTag: string, message: string) => {
+    console.log(`  [${isDevMode ? devTag : 'FAIL'}] ${message}`);
+    if (!isDevMode) criticalFailure = true;
+  };
+
   // 4. ตรวจสอบ S3 Storage
   console.log('\n[SECTION 4] บริการจัดเก็บไฟล์ภาพ (S3 / Supabase Storage)');
+  // § launch L10: บริการจำเป็นที่ไม่ได้ทดสอบต้องไม่สรุป PASSED ในโหมด production
+  //   (unknown = ไม่ได้ตั้งค่า ไม่ใช่ล่ม — แต่เปิดบริการโดยไม่มีค่านี้ไม่ได้เช่นกัน)
   const s3Probe = await probeProvider('s3');
   if (s3Probe.status === 'connected') {
     console.log(`  [PASS] S3 Storage เชื่อมต่อสำเร็จ (${s3Probe.endpoint})`);
   } else if (s3Probe.status === 'unknown') {
-    console.log('  [WARN] ยังไม่ได้ตั้งค่า S3 Storage (การแนบภาพถ่ายประชาชนและเจ้าหน้าที่จะปิดใช้งาน)');
+    reportServiceFailure('WARN', 'ยังไม่ได้ตั้งค่า S3 Storage (การแนบภาพถ่ายประชาชนและเจ้าหน้าที่จะปิดใช้งาน)');
   } else {
-    console.log(`  [WARN] S3 Storage ไม่สามารถเข้าถึงได้ (${s3Probe.endpoint})`);
+    reportServiceFailure('WARN', `S3 Storage ไม่สามารถเข้าถึงได้ (${s3Probe.endpoint})`);
   }
 
   // 5. ตรวจสอบ LINE Messaging API & LIFF
@@ -147,9 +155,9 @@ async function runChecks() {
   if (lineProbe.status === 'connected') {
     console.log(`  [PASS] LINE Messaging API เชื่อมต่อสำเร็จ (${lineProbe.endpoint})`);
   } else if (lineProbe.status === 'unknown') {
-    console.log('  [INFO] ยังไม่ได้ระบุ LINE_CHANNEL_ACCESS_TOKEN (ฟังก์ชันแชตบอท LINE ปิดอยู่)');
+    reportServiceFailure('INFO', 'ยังไม่ได้ระบุ LINE_CHANNEL_ACCESS_TOKEN (ฟังก์ชันแชตบอท LINE ปิดอยู่)');
   } else {
-    console.log('  [WARN] ไม่สามารถดึงข้อมูล Bot จาก LINE Messaging API ได้ (ตรวจสอบ Token)');
+    reportServiceFailure('WARN', 'ไม่สามารถดึงข้อมูล Bot จาก LINE Messaging API ได้ (ตรวจสอบ Token)');
   }
 
   const liffId = getLiffId();
@@ -165,13 +173,13 @@ async function runChecks() {
   if (smtpProbe.status === 'connected') {
     console.log(`  [PASS] SMTP Server เชื่อมต่อพอร์ตสำเร็จ (${smtpProbe.endpoint})`);
   } else if (smtpProbe.status === 'unknown') {
-    console.log('  [WARN] ยังไม่ได้ตั้งค่า SMTP_HOST (การกดลืมรหัสผ่านของเจ้าหน้าที่จะไม่ส่งอีเมล)');
+    reportServiceFailure('WARN', 'ยังไม่ได้ตั้งค่า SMTP_HOST (การกดลืมรหัสผ่านของเจ้าหน้าที่จะไม่ส่งอีเมล)');
   } else {
-    console.log(`  [WARN] ไม่สามารถเชื่อมต่อไปยัง SMTP Server ได้ (${smtpProbe.endpoint})`);
+    reportServiceFailure('WARN', `ไม่สามารถเชื่อมต่อไปยัง SMTP Server ได้ (${smtpProbe.endpoint})`);
   }
 
   // 7. ตรวจสอบ Cron Endpoints Security Guard
-  console.log('\n[SECTION 7] ตรวจสอบความพร้อมของ Cron Endpoints (8 Jobs)');
+  console.log('\n[SECTION 7] ตรวจสอบความพร้อมของ Cron Endpoints (9 Jobs)');
   const cronSecret = process.env.CRON_SECRET;
   const baseUrl = process.env.AUTH_URL || 'http://localhost:3000';
 
@@ -201,6 +209,9 @@ async function runChecks() {
   if (criticalFailure) {
     console.log('[RESULT] FAILED: มีบริการหลักที่ไม่ผ่านเกณฑ์ กรุณาแก้ไขก่อน Go-Live');
     process.exitCode = 1;
+  } else if (isDevMode) {
+    // § โหมด dev ที่บริการภายนอกเป็นเพียง WARN/INFO ห้ามอ่านผลเป็นพร้อม production
+    console.log('[RESULT] PASSED (โหมด dev): ผ่านเฉพาะที่ตรวจในเครื่อง — ไม่ยืนยันความพร้อม Production');
   } else {
     console.log('[RESULT] PASSED: ระบบพร้อมสำหรับการ Deploy สู่ Production บน Vercel');
   }

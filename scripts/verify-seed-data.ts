@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import { config } from 'dotenv';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { getDb, closeDb } from '../src/lib/db';
 import {
   users,
@@ -45,22 +45,31 @@ async function main() {
     const db = await getDb();
 
     // 1. ตรวจสอบ Superadmin
+    // § launch L10: นับเฉพาะบัญชีที่เปิดใช้งาน — เดิมนับทุกบัญชีและสุ่มหยิบ 3 แถวแรกหา active
+    //   ระบบที่มี superadmin แต่ปิดใช้งานทั้งหมดจึงเคยขึ้น PASS ทั้งที่ไม่มีใครเข้า admin ได้
     const [adminCount] = await db
       .select({ count: count() })
       .from(users)
       .where(eq(users.role, 'superadmin'));
 
-    const superadmins = await db
-      .select({ id: users.id, email: users.email, isActive: users.isActive })
+    const [activeAdminCount] = await db
+      .select({ count: count() })
       .from(users)
-      .where(eq(users.role, 'superadmin'))
-      .limit(3);
+      .where(and(eq(users.role, 'superadmin'), eq(users.isActive, true)));
 
     const superadminTotal = adminCount?.count ?? 0;
-    if (superadminTotal > 0) {
-      const activeAdmin = superadmins.find((a) => a.isActive);
+    const activeTotal = activeAdminCount?.count ?? 0;
+    if (activeTotal > 0) {
+      const [activeAdmin] = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(and(eq(users.role, 'superadmin'), eq(users.isActive, true)))
+        .limit(1);
       const emailMasked = activeAdmin ? maskEmail(activeAdmin.email) : 'none';
-      console.log(`[PASS] Superadmin: พบบัญชีผู้ดูแลระบบสูงสุด ${superadminTotal} บัญชี (ตัวอย่าง: ${emailMasked})`);
+      console.log(`[PASS] Superadmin: พบบัญชีผู้ดูแลระบบสูงสุดที่เปิดใช้งาน ${activeTotal} บัญชี จากทั้งหมด ${superadminTotal} บัญชี (ตัวอย่าง: ${emailMasked})`);
+    } else if (superadminTotal > 0) {
+      console.log(`[FAIL] Superadmin: พบบัญชีทั้งหมด ${superadminTotal} บัญชีแต่ปิดใช้งานทั้งหมด — ไม่มีผู้ดูแลเข้าใช้ระบบได้ (เปิดใช้งานบัญชี superadmin อย่างน้อยหนึ่งบัญชี)`);
+      hasErrors = true;
     } else {
       console.log('[FAIL] Superadmin: ไม่พบบัญชี superadmin ในระบบ (ต้องรัน npx tsx scripts/seed.ts)');
       hasErrors = true;
@@ -97,18 +106,22 @@ async function main() {
     const totalSubDist = subDistCount?.count ?? 0;
     const totalVillages = villageCount?.count ?? 0;
 
+    // § launch L10: ภูมิศาสตร์เป็นข้อมูลบังคับของฟอร์มแจ้งเรื่อง — ไม่ครบคือ FAIL ไม่ใช่ WARN
+    //   (เดิมขึ้น SUCCESS ทั้งที่ผู้แจ้งเลือกหมู่บ้านไม่ได้)
     if (totalProv > 0 && totalDist > 0 && totalSubDist > 0) {
       console.log(
         `[PASS] Geodata (จังหวัด/อำเภอ/ตำบล): ${totalProv} จังหวัด, ${totalDist} อำเภอ, ${totalSubDist} ตำบล`,
       );
     } else {
-      console.log('[WARN] Geodata (จังหวัด/อำเภอ/ตำบล): ข้อมูลภูมิศาสตร์ยังไม่ครบ (รัน npx tsx scripts/seed-geodata.ts)');
+      console.log('[FAIL] Geodata (จังหวัด/อำเภอ/ตำบล): ข้อมูลภูมิศาสตร์ยังไม่ครบ (รัน npx tsx scripts/seed-geodata.ts)');
+      hasErrors = true;
     }
 
     if (totalVillages > 0) {
       console.log(`[PASS] Villages: พบหมู่บ้าน ${totalVillages.toLocaleString('th-TH')} หมู่บ้าน`);
     } else {
-      console.log('[WARN] Villages: ยังไม่มีข้อมูลหมู่บ้าน (รัน npx tsx scripts/seed-villages.ts)');
+      console.log('[FAIL] Villages: ยังไม่มีข้อมูลหมู่บ้าน (รัน npx tsx scripts/seed-villages.ts)');
+      hasErrors = true;
     }
 
     // 5. ตรวจสอบข้อมูล Chatbot FAQ

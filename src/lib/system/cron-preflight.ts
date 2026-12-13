@@ -11,6 +11,8 @@ export const MUTATING_CRON_JOBS = [
   'broadcast-send',
   'rich-menu-display',
   'case-notifications',
+  // § queue-notify ตกหล่นจาก preflight เดิม (launch L09) — ครบ 8 งาน mutating + ping = 9 เส้นทางตาม DEPLOY.md
+  'queue-notify',
 ] as const;
 
 export type CronProbeFetch = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ status: number }>;

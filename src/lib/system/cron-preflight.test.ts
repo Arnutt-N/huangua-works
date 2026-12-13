@@ -20,6 +20,28 @@ function allGood(): Record<string, number | Error> {
 }
 
 describe('runCronPreflight', () => {
+  it('probe.queue-notify ด้วยและคาดหวัง 401 เมื่อไม่มี token ตามงาน mutating อื่น', async () => {
+    const seen: { url: string; auth?: string }[] = [];
+    const fetcher: CronProbeFetch = async (url, init) => {
+      seen.push({ url, auth: init?.headers?.Authorization });
+      return { status: url.includes('ping?health=1') ? 200 : 401 };
+    };
+    const r = await runCronPreflight({ ...opts, fetcher });
+    expect(r.failed).toBe(false);
+    expect(r.routes.map((x) => x.route)).toContain('/api/cron/queue-notify');
+    const queueProbe = seen.find((s) => s.url.endsWith('/api/cron/queue-notify'));
+    expect(queueProbe).toBeDefined();
+    expect(queueProbe!.auth).toBeUndefined();
+  });
+
+  it('queue-notify ตอบ 200 แบบไม่มี token → ล้ม (guard เปิดอยู่คือช่องโหว่)', async () => {
+    const t = allGood();
+    t['/api/cron/queue-notify'] = 200;
+    const r = await runCronPreflight({ ...opts, fetcher: scripted(t) });
+    expect(r.failed).toBe(true);
+    expect(r.routes.find((x) => x.route === '/api/cron/queue-notify')).toMatchObject({ status: 'fail' });
+  });
+
   it('ping 200 และทุก route 401 → ผ่าน', async () => {
     const r = await runCronPreflight({ ...opts, fetcher: scripted(allGood()) });
     expect(r.failed).toBe(false);

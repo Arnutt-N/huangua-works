@@ -185,15 +185,15 @@ export function deriveDashboardKpis(
   latest: { metadata: unknown } | null | undefined,
   liveStatusCounts: Partial<Record<CaseStatus, number>>,
 ): DashboardKpis {
-  // § ใช้ snapshot เฉพาะเมื่อเป็นยอดสะสมที่สมบูรณ์: มี totalCases หรือเป็น daily snapshot
-  //   รุ่นเก่าที่ statusCounts รวมไม่ครบทุกสถานะ (pending/reviewing/in_progress ฯลฯ อยู่ใน
-  //   inProgress ก้อนเดียวจึงรวมกลับไม่ได้) — ต้อง fallback ไป live ทั้งชุด ไม่งั้นการ์ด
-  //   จะต่ำกว่าจริงโดยไม่มี totalCases ให้ยึด
-  if (latest && (isDailySnapshot(latest.metadata) || totalCasesFromSnapshot(latest.metadata) !== null)) {
+  // § ใช้ snapshot เฉพาะเมื่อมี totalCases เป็นตัวยึดยอดรวม — statusCounts สี่ก้อนรวมกลับเป็น
+  //   ยอดรวมไม่ได้เพราะ received อยู่ในก้อน inProgress (OPEN_STATUSES) อยู่แล้วและสถานะ done
+  //   ไม่ถูกเก็บในก้อนใดเลย การมี dayVersion ปัจจุบัน (เป็น daily) ไม่ได้ทำให้ผลรวมสี่ก้อนถูกต้อง
+  //   แถว daily/backfilled ที่ไม่มี totalCases จึงต้อง fallback ไป live ทั้งชุดเหมือนแถว legacy
+  const snapshotTotalCases = latest ? totalCasesFromSnapshot(latest.metadata) : null;
+  if (latest && snapshotTotalCases !== null) {
     const counts = statusCountsFromSnapshot(latest.metadata);
     if (counts) {
-      const totalCases = totalCasesFromSnapshot(latest.metadata)
-        ?? (counts.received ?? 0) + (counts.closed ?? 0) + (counts.rejected ?? 0) + (counts.inProgress ?? 0);
+      const totalCases = snapshotTotalCases;
       const totalClosed = counts.closed ?? 0;
       return {
         // § ยอดรับทั้งหมด = totalCases ไม่ใช่ statusCounts.received (สถานะ received เท่านั้น)

@@ -44,16 +44,25 @@ cron-job.org payload:
 
 ## วิธี restore
 
+> ⚠️ ไฟล์ dump มี `--clean --if-exists` (DROP TABLE ก่อนสร้างใหม่) — restore ผิดฐานคือข้อมูลหายทันที
+> ห้ามใช้ `DATABASE_URL` ของระบบจริงเป็นปลายทาง restore เด็ดขาด ต้องแยกปลายทางชัดเจนก่อนรัน
+
 ```bash
-# 1. สร้าง DB ใหม่ (หรือใช้ที่มีอยู่)
+# 1. สร้าง DB ปลายทางแยก (ฐานที่ทิ้งได้ ไม่ใช่ DB ใช้งานจริง)
 createdb huangua_restore
 
-# 2. แตกไฟล์ + restore
-gunzip -c backups/huangua-YYYYMMDD-HHMMSS.sql.gz | psql "$DATABASE_URL"
+# 2. ตั้งปลายทาง restore แยกจาก DATABASE_URL และตรวจว่าเป็นฐานที่สร้างใหม่จริง
+#    (เช็คทั้ง host/user และชื่อฐานปลายทางก่อน restore ทุกครั้ง)
+export RESTORE_DATABASE_URL="postgresql://user:pass@host:5432/huangua_restore"
+psql "$RESTORE_DATABASE_URL" -c "SELECT current_database(), current_user;"
+# ต้องเห็นชื่อฐานเป็น huangua_restore (หรือชื่อปลายทางแยกที่ตั้งใจ) — ถ้าไม่ใช่ ให้หยุดทันที
 
-# 3. ตรวจสอบ
-psql "$DATABASE_URL" -c "SELECT count(*) FROM cases;"
-psql "$DATABASE_URL" -c "SELECT count(*) FROM users;"
+# 3. แตกไฟล์ + restore (หยุดทันทีเมื่อเจอ error แทนที่จะรันต่อแบบเงียบ ๆ)
+gunzip -c backups/huangua-YYYYMMDD-HHMMSS.sql.gz | psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1
+
+# 4. ตรวจสอบหลัง restore
+psql "$RESTORE_DATABASE_URL" -c "SELECT count(*) FROM cases;"
+psql "$RESTORE_DATABASE_URL" -c "SELECT count(*) FROM users;"
 ```
 
 ## ตรวจสอบ backup
