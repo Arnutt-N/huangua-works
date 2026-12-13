@@ -13,6 +13,11 @@ import {
 } from '../rich-menu-templates';
 import { RichMenuBuilderClient } from './rich-menu-builder-client';
 
+// § เทสต์ render RichMenuBuilderClient ใช้เวลาวัดจริง 1.8-2.6 วินาที (3 userEvent click + modal)
+//   เกินค่าเริ่มต้น 5 วินาทีเมื่อรันในชุดเต็มที่มีภาระงานขนาน — ตั้งเพดานชัดแยกตามไฟล์
+//   ตามรูปแบบ intake-test-timeouts ไม่ใช่เพิ่มแบบเงียบ ๆ
+const RICH_MENU_BUILDER_TIMEOUT_MS = 20_000;
+
 const listReplyObjects = vi.fn();
 const listIntents = vi.fn();
 const listMenuAliases = vi.fn();
@@ -87,14 +92,14 @@ describe('rich-menu-templates', () => {
 });
 
 describe('RichMenuBuilderClient', () => {
-  it('แสดงเทมเพลตเริ่มต้นและครบ 6 พื้นที่', async () => {
+  it('แสดงเทมเพลตเริ่มต้นและครบ 6 พื้นที่', { timeout: RICH_MENU_BUILDER_TIMEOUT_MS }, async () => {
     render(<RichMenuBuilderClient />);
     expect(await screen.findByText('6 ปุ่ม (3×2)')).toBeInTheDocument();
     expect(screen.getByLabelText('ประเภทการทำงานพื้นที่ 1')).toBeInTheDocument();
     expect(screen.getByLabelText('ประเภทการทำงานพื้นที่ 6')).toBeInTheDocument();
   });
 
-  it('เปิด modal เลือกเทมเพลตและเปลี่ยนจำนวนพื้นที่', async () => {
+  it('เปิด modal เลือกเทมเพลตและเปลี่ยนจำนวนพื้นที่', { timeout: RICH_MENU_BUILDER_TIMEOUT_MS }, async () => {
     const user = userEvent.setup();
     render(<RichMenuBuilderClient />);
     await user.click(screen.getByRole('button', { name: /เปลี่ยนเทมเพลต/ }));
