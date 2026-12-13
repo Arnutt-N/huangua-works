@@ -216,6 +216,18 @@ describe('F-010 · deriveDashboardKpis — KPI มาจาก dataset เดี
     expect(kpis.totalInProgress).toBe(8);
   });
 
+  it('snapshot daily v3 ที่ไม่มี totalCases → fallback live ทั้งชุด (statusCounts สี่ก้อนรวมเป็นยอดรวมไม่ได้)', () => {
+    // § received อยู่ในก้อน inProgress (OPEN_STATUSES) และสถานะ done ไม่ถูกเก็บเลย
+    //   ผลรวมสี่ก้อนจึงนับ received ซ้ำและขาด done — ใช้เป็นยอดรวมไม่ได้ไม่ว่าจะ stamp dayVersion หรือไม่
+    const kpis = deriveDashboardKpis(
+      { metadata: { dayVersion: 3, statusCounts: { received: 4, closed: 9, rejected: 2, inProgress: 5 } } },
+      { received: 6, assigned: 2, closed: 3, rejected: 1 },
+    );
+    expect(kpis.totalReceived).toBe(12);
+    expect(kpis.totalClosed).toBe(3);
+    expect(kpis.totalInProgress).toBe(8);
+  });
+
   it('snapshot รุ่นเก่าไม่มี totalCases และไม่ใช่ daily → fallback live ทั้งชุด (statusCounts รวมกลับไม่ได้)', () => {
     const kpis = deriveDashboardKpis(
       { metadata: { statusCounts: { received: 4, closed: 9, inProgress: 5 } } },
