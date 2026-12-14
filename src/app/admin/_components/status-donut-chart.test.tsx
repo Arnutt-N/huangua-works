@@ -64,7 +64,6 @@ describe('StatusDonutChart', () => {
     expect(new Set(templates).size).toBe(1);
     for (const row of rows) expect(row.className).not.toContain('flex-wrap');
 
-    // ป้ายสถานะชื่อยาวอยู่ในคอลัมน์คงที่แบบ truncate ไม่ล้นทับแถบ
     const badge = screen.getByText('รออนุมัติงบประมาณ');
     expect(badge.className).toContain('truncate');
     expect(badge.parentElement?.className).toContain('w-full');
@@ -78,7 +77,6 @@ describe('StatusDonutChart', () => {
         c.getAttribute('stroke'),
       ]),
     );
-    // แถบในรายการเรียงตาม ITEMS และต้องใช้สีจากแหล่งเดียวกับชิ้นโดนัท
     const bars = Array.from(container.querySelectorAll('ul a div[style]'));
     expect(bars).toHaveLength(ITEMS.length);
     ITEMS.forEach((item, i) => {
