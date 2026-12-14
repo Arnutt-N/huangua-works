@@ -53,14 +53,38 @@ describe('StatusDonutChart', () => {
     expect(screen.getByText('ยังไม่มีข้อมูลสถานะเรื่องร้องเรียน')).toBeInTheDocument();
   });
 
-  it('ป้ายสถานะชื่อยาวไม่ถูกจำกัดความกว้างจนล้นทับแถบสัดส่วน', () => {
+  it('ทุกแถวใช้เทมเพลตคอลัมน์เดียวกัน จุดเริ่มแถบสัดส่วนจึงตรงกันทุกแถว', () => {
     const { container } = render(<StatusDonutChart items={ITEMS} />);
-    const root = container.firstElementChild as HTMLElement;
-    expect(root.className).toContain('@container');
-    expect(root.innerHTML).not.toContain('w-28');
-    expect(root.innerHTML).not.toContain('sm:grid-cols-12');
+    expect(container.firstElementChild?.className).toContain('@container');
+
+    const rows = Array.from(container.querySelectorAll('ul a'));
+    expect(rows).toHaveLength(ITEMS.length);
+    const templates = rows.map((r) => r.className.match(/grid-cols-\[[^\]]+\]/)?.[0]);
+    expect(templates[0]).toBeTruthy();
+    expect(new Set(templates).size).toBe(1);
+    for (const row of rows) expect(row.className).not.toContain('flex-wrap');
+
+    // ป้ายสถานะชื่อยาวอยู่ในคอลัมน์คงที่แบบ truncate ไม่ล้นทับแถบ
     const badge = screen.getByText('รออนุมัติงบประมาณ');
-    expect(badge.className).toContain('shrink-0');
-    expect(badge.closest('a')?.className).toContain('flex-wrap');
+    expect(badge.className).toContain('truncate');
+    expect(badge.parentElement?.className).toContain('w-full');
+  });
+
+  it('สีแถบสัดส่วนตรงกับสีชิ้นโดนัทของสถานะเดียวกันทุกสถานะ', () => {
+    const { container } = render(<StatusDonutChart items={ITEMS} />);
+    const sliceColorByLabel = new Map(
+      Array.from(container.querySelectorAll('svg circle[role="button"]')).map((c) => [
+        c.getAttribute('aria-label')?.split(' ')[0],
+        c.getAttribute('stroke'),
+      ]),
+    );
+    // แถบในรายการเรียงตาม ITEMS และต้องใช้สีจากแหล่งเดียวกับชิ้นโดนัท
+    const bars = Array.from(container.querySelectorAll('ul a div[style]'));
+    expect(bars).toHaveLength(ITEMS.length);
+    ITEMS.forEach((item, i) => {
+      expect(bars[i]?.getAttribute('style')).toContain(
+        `background-color: ${sliceColorByLabel.get(item.label)}`,
+      );
+    });
   });
 });

@@ -22,13 +22,16 @@ interface SegmentData {
   colorVar: string;
 }
 
-// สี semantic ตามกลุ่มสถานะ
+// สี semantic ตามกลุ่มสถานะ — แหล่งสีเดียวทั้งชิ้นโดนัทและแถบสัดส่วน
+// § เดิมแถบสัดส่วนใช้สีอีกชุดแยกต่างหาก และ awaiting_budget ตกไป default
+// ได้สีเทาในโดนัทแต่แถบเป็นสีน้ำเงิน สถานะเดียวกันคนละสีในชาร์ตคู่กัน
 function getStatusColor(status: CaseStatus): string {
   switch (status) {
     case 'pending':
     case 'received':
       return 'var(--color-accent)';
     case 'reviewing':
+    case 'awaiting_budget':
     case 'assigned':
       return 'var(--color-accent-gold)';
     case 'in_progress':
@@ -38,8 +41,11 @@ function getStatusColor(status: CaseStatus): string {
       return 'var(--color-success)';
     case 'rejected':
       return 'var(--color-danger)';
-    default:
+    default: {
+      const _exhaustive: never = status;
+      void _exhaustive;
       return 'var(--color-muted)';
+    }
   }
 }
 
@@ -199,32 +205,30 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                       onMouseEnter={() => setActiveStatus(item.status)}
                       onMouseLeave={() => setActiveStatus(null)}
                       className={cn(
-                        'group flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg p-2 transition',
+                        'group grid min-w-0 grid-cols-[clamp(7rem,44%,12rem)_minmax(0,1fr)_2.75rem_1rem] items-center gap-x-3 rounded-lg p-2 transition',
                         'hover:bg-surface-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong',
                         isHovered && 'bg-surface-raised ring-1 ring-border',
                       )}
                     >
-                      <CaseStatusBadge status={item.status} className="shrink-0" />
+                      {/* § grid คอลัมน์คงที่ทุกแถว: ป้าย | แถบ | จำนวน | ลูกศร
+                          เดิมเป็น flex-wrap ต่อจากป้ายที่ยาวตามข้อความ จุดเริ่มแถบ
+                          จึงเยื้องไม่ตรงกันในแนวตั้ง ป้าย truncate เต็มคอลัมน์
+                          (ข้อความล้นมี ClipText tooltip) และแถบขั้นต่ำ 3px ให้ค่า > 0 เห็นได้ */}
+                      <CaseStatusBadge status={item.status} truncate />
 
-                      <div className="min-w-16 flex-1">
+                      <div className="min-w-0">
                         <div className="h-2 overflow-hidden rounded-pill bg-ink/10 ring-1 ring-ink/5 ring-inset">
                           <div
-                            className={cn(
-                              'h-full rounded-pill transition-all duration-slow ease-out-expo',
-                              item.status === 'done' || item.status === 'closed'
-                                ? 'bg-success-ink'
-                                : item.status === 'rejected'
-                                  ? 'bg-danger-ink'
-                                  : item.status === 'in_progress'
-                                    ? 'bg-warning-ink'
-                                    : 'bg-accent-strong',
-                            )}
-                            style={{ width: `${(item.count / maxCount) * 100}%` }}
+                            className="h-full min-w-[3px] rounded-pill transition-all duration-slow ease-out-expo"
+                            style={{
+                              width: `${(item.count / maxCount) * 100}%`,
+                              backgroundColor: getStatusColor(item.status),
+                            }}
                           />
                         </div>
                       </div>
 
-                      <span className="w-10 shrink-0 text-right text-xs font-bold tabular-nums text-ink group-hover:text-accent-strong">
+                      <span className="text-right text-xs font-bold tabular-nums text-ink group-hover:text-accent-strong">
                         {item.count.toLocaleString('th-TH')}
                       </span>
 
