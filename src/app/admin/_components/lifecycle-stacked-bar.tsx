@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Layers, ChevronRight, CheckCircle2, Clock, Inbox, Wrench } from 'lucide-react';
 import type { StatusBreakdownItem } from './admin-dashboard-types';
+import { STATUS_COLORS, STAGE_REPRESENTATIVE } from '@/lib/cases/status-colors';
 import { cn } from '@/lib/cn';
 
 export interface LifecycleStackedBarProps {
@@ -17,7 +18,6 @@ interface StageInfo {
   count: number;
   percentage: number;
   colorClass: string;
-  bgSoftClass: string;
   textInkClass: string;
   filterHref: string;
 }
@@ -50,9 +50,8 @@ export function LifecycleStackedBar({ statusItems }: LifecycleStackedBarProps) {
         icon: Inbox,
         count: intakeCount,
         percentage: (intakeCount / safeTotal) * 100,
-        colorClass: 'bg-accent-strong',
-        bgSoftClass: 'bg-accent-sunken',
-        textInkClass: 'text-accent-strong',
+        colorClass: STATUS_COLORS[STAGE_REPRESENTATIVE.intake].stackedClass,
+        textInkClass: STATUS_COLORS[STAGE_REPRESENTATIVE.intake].inkClass,
         filterHref: '/admin/reports?status=received',
       },
       {
@@ -61,9 +60,8 @@ export function LifecycleStackedBar({ statusItems }: LifecycleStackedBarProps) {
         icon: Clock,
         count: screeningCount,
         percentage: (screeningCount / safeTotal) * 100,
-        colorClass: 'bg-accent-gold',
-        bgSoftClass: 'bg-accent-gold-soft',
-        textInkClass: 'text-warning-ink',
+        colorClass: STATUS_COLORS[STAGE_REPRESENTATIVE.screening].stackedClass,
+        textInkClass: STATUS_COLORS[STAGE_REPRESENTATIVE.screening].inkClass,
         filterHref: '/admin/reports?status=assigned',
       },
       {
@@ -72,9 +70,8 @@ export function LifecycleStackedBar({ statusItems }: LifecycleStackedBarProps) {
         icon: Wrench,
         count: progressCount,
         percentage: (progressCount / safeTotal) * 100,
-        colorClass: 'bg-warning-ink',
-        bgSoftClass: 'bg-warning-soft',
-        textInkClass: 'text-warning-ink',
+        colorClass: STATUS_COLORS[STAGE_REPRESENTATIVE.progress].stackedClass,
+        textInkClass: STATUS_COLORS[STAGE_REPRESENTATIVE.progress].inkClass,
         filterHref: '/admin/reports?status=in_progress',
       },
       {
@@ -83,9 +80,8 @@ export function LifecycleStackedBar({ statusItems }: LifecycleStackedBarProps) {
         icon: CheckCircle2,
         count: resolvedCount,
         percentage: (resolvedCount / safeTotal) * 100,
-        colorClass: 'bg-success',
-        bgSoftClass: 'bg-success-soft',
-        textInkClass: 'text-success-ink',
+        colorClass: STATUS_COLORS[STAGE_REPRESENTATIVE.resolved].stackedClass,
+        textInkClass: STATUS_COLORS[STAGE_REPRESENTATIVE.resolved].inkClass,
         filterHref: '/admin/reports?status=closed',
       },
     ];

@@ -4,22 +4,11 @@ import {
   type CaseStatus,
 } from '../../cases/state-machine';
 import type { LineOutgoingMessage } from '../types';
-
-const STATUS_COLORS: Record<CaseStatus, string> = {
-  pending: '#9B9B9B',
-  received: '#4A90D9',
-  reviewing: '#F5A623',
-  awaiting_budget: '#F5A623',
-  assigned: '#7B68EE',
-  in_progress: '#F5A623',
-  done: '#7ED321',
-  closed: '#9B9B9B',
-  rejected: '#D0021B',
-};
+import { STATUS_COLORS } from '../../cases/status-colors';
 
 export function caseStatusFlex(trackingCode: string, status: string, title: string): LineOutgoingMessage {
   const label = isCaseStatus(status) ? STATUS_LABELS_TH_CITIZEN[status] : status;
-  const headerColor = isCaseStatus(status) ? STATUS_COLORS[status] : '#4A90D9';
+  const headerColor = isCaseStatus(status) ? STATUS_COLORS[status].lineHex : '#4A90D9';
 
   return {
     type: 'flex',

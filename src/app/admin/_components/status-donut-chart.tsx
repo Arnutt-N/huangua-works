@@ -6,6 +6,7 @@ import { PieChart, ChevronRight } from 'lucide-react';
 import { CaseStatusBadge } from '@/components/ui/case-status-badge';
 import type { StatusBreakdownItem } from './admin-dashboard-types';
 import type { CaseStatus } from '@/lib/cases/state-machine';
+import { STATUS_COLORS } from '@/lib/cases/status-colors';
 import { cn } from '@/lib/cn';
 
 export interface StatusDonutChartProps {
@@ -22,34 +23,8 @@ interface SegmentData {
   colorVar: string;
 }
 
-// สี semantic ตามกลุ่มสถานะ — แหล่งสีเดียวทั้งชิ้นโดนัทและแถบสัดส่วน
-// § ใช้ token ระดับ *-ink ทั้งสองภาพ เพราะ fill ของแถบต้องผ่าน 3:1 เทียบกับราง
-// (คู่สีทุกตัวยื่น gate ใน CONTRAST_PAIRS แล้ว) และ accent-gold มีค่าเท่ากับ warning
-// เป๊ะทั้งสองธีม จึงแยกกลุ่มตรวจสอบกับกำลังดำเนินการด้วยสีนั้นไม่ได้ ต้องใช้ gold-ink
-// เดิมแถบใช้สีอีกชุดแยกจากโดนัท และ awaiting_budget ตกไป default สีเทาในโดนัท
-function getStatusColor(status: CaseStatus): string {
-  switch (status) {
-    case 'pending':
-      return 'var(--color-muted)';
-    case 'received':
-      return 'var(--color-accent-strong)';
-    case 'reviewing':
-    case 'awaiting_budget':
-    case 'assigned':
-      return 'var(--color-warning-ink)';
-    case 'in_progress':
-      return 'var(--color-gold-ink)';
-    case 'done':
-    case 'closed':
-      return 'var(--color-success-ink)';
-    case 'rejected':
-      return 'var(--color-danger-ink)';
-    default: {
-      const _exhaustive: never = status;
-      return _exhaustive;
-    }
-  }
-}
+// สีของแต่ละสถานะอ่านจาก STATUS_COLORS ใน src/lib/cases/status-colors.ts
+// ซึ่งเป็นแหล่งเดียวทั้งชิ้นโดนัทและแถบสัดส่วน (เหตุผลของค่าแต่ละตัวอยู่ที่นั่น)
 
 export function StatusDonutChart({ items }: StatusDonutChartProps) {
   const [activeStatus, setActiveStatus] = useState<CaseStatus | null>(null);
@@ -90,7 +65,7 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
         percentage,
         dashArray,
         dashOffset,
-        colorVar: getStatusColor(item.status),
+        colorVar: STATUS_COLORS[item.status].fillVar,
       };
     });
   }, [validItems, totalCases, CIRCUMFERENCE]);

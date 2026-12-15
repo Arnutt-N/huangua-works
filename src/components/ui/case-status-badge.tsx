@@ -5,6 +5,7 @@ import {
   STATUS_LABELS_TH_CITIZEN,
   type CaseStatus,
 } from '../../lib/cases/state-machine';
+import { STATUS_COLORS } from '../../lib/cases/status-colors';
 
 /**
  * CaseStatusBadge — signature component (DESIGN.md §5 Chips/Status Badge)
@@ -18,17 +19,7 @@ import {
  * ค่าใหม่ ≥6.4:1 ทุกสถานะ + เพิ่ม ring บาง ๆ ให้ chip มีขอบเขตชัดบนพื้นขาว
  */
 
-const statusClasses: Record<CaseStatus, string> = {
-  pending: 'bg-ink/5 text-ink ring-ink/15',
-  received: 'bg-accent-sunken text-accent-strong ring-accent-strong/20',
-  reviewing: 'bg-warning-soft text-warning-ink ring-warning-ink/20',
-  awaiting_budget: 'bg-warning-soft text-warning-ink ring-warning-ink/20',
-  assigned: 'bg-warning-soft text-warning-ink ring-warning-ink/20',
-  in_progress: 'bg-warning-soft text-warning-ink ring-warning-ink/20',
-  done: 'bg-success-soft text-success-ink ring-success-ink/20',
-  closed: 'bg-success-soft text-success-ink ring-success-ink/20',
-  rejected: 'bg-danger-soft text-danger-ink ring-danger-ink/20',
-};
+// ชุดสี badge อ่านจาก STATUS_COLORS ใน src/lib/cases/status-colors.ts
 
 export interface CaseStatusBadgeProps {
   status: CaseStatus;
@@ -64,7 +55,7 @@ export function CaseStatusBadge({
       className={cn(
         'items-center rounded-pill px-3.5 py-1 text-sm font-semibold ring-1 ring-inset',
         frame,
-        statusClasses[status],
+        STATUS_COLORS[status].badgeClass,
         className,
       )}
     >
