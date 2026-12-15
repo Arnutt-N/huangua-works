@@ -308,6 +308,7 @@ Each rule pairs with what enforces it — a rule with no enforcement is a repeat
 | Library-boundary behavior (Auth error identity with no JWT, Upstash unsubscribe, tier fail-closed) must be covered by contract tests importing the real modules, not stubs | `auth-error-contract`, `tier-failclosed-contract`, `upstash-subscriber-contract` tests (mutating the error base class breaks 2 of them; the old stub suite catches only 1) |
 | Do not add a native `<select>` under `src/app` or `src/components`. Use `SelectField` from `@/components/ui/select`. | `npm run lint:ui` (`scripts/lint_native_select.py`). A file with `<select>` exits 1 and names `SelectField`. |
 | Text clipped with `truncate` or `line-clamp-*` must set `title` to the full string so hover reveals it. | `npm run lint:ui` (`scripts/lint_truncated_title.py`). A clipped tag without `title=` exits 1. |
+| Chart fills (donut slices and bars) must clear 3:1 against their track; every new fill/token combination needs a `CONTRAST_PAIRS` entry in the same change | `src/styles/tokens.contrast.test.ts` gate over `src/lib/design/contrast-pairs.ts`, plus the semantic 9-status color expectations in `status-donut-chart.test.tsx` |
 
 ---
 
