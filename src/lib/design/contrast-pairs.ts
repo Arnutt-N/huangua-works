@@ -68,6 +68,8 @@ export const CONTRAST_PAIRS: ContrastPair[] = [
   { fg: 'danger-ink', bg: 'danger-soft', min: AA_TEXT, kind: 'text', where: 'badge ฉุกเฉิน/ไม่ดำเนินการ, ข้อความ error, tag ในหน้าแชท' },
   { fg: 'warning-ink', bg: 'surface-raised', min: NON_TEXT, kind: 'non-text', where: 'ไอคอน KpiCard variant gold' },
   { fg: 'danger-ink', bg: 'surface-raised', min: AA_TEXT, kind: 'text', where: 'ตัวเลข KpiCard variant danger, "เลย SLA"' },
+  { fg: 'gold-ink', bg: 'surface-raised', min: NON_TEXT, kind: 'non-text', where: 'แถบกราฟและชิ้นโดนัทสถานะกำลังดำเนินการ' },
+  { fg: 'success-ink', bg: 'surface-raised', min: NON_TEXT, kind: 'non-text', where: 'แถบกราฟและชิ้นโดนัทสถานะเสร็จสิ้น/ปิดเรื่อง' },
 
   // ขอบ UI component ที่สื่อความหมาย (SC 1.4.11)
   { fg: 'border-strong', bg: 'surface', min: NON_TEXT, kind: 'non-text', where: 'ขอบปุ่ม secondary/outline' },

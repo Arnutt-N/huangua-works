@@ -23,24 +23,27 @@ interface SegmentData {
 }
 
 // สี semantic ตามกลุ่มสถานะ — แหล่งสีเดียวทั้งชิ้นโดนัทและแถบสัดส่วน
-// § เดิมแถบสัดส่วนใช้สีอีกชุดแยกต่างหาก และ awaiting_budget ตกไป default
-// ได้สีเทาในโดนัทแต่แถบเป็นสีน้ำเงิน สถานะเดียวกันคนละสีในชาร์ตคู่กัน
+// § ใช้ token ระดับ *-ink ทั้งสองภาพ เพราะ fill ของแถบต้องผ่าน 3:1 เทียบกับราง
+// (คู่สีทุกตัวยื่น gate ใน CONTRAST_PAIRS แล้ว) และ accent-gold มีค่าเท่ากับ warning
+// เป๊ะทั้งสองธีม จึงแยกกลุ่มตรวจสอบกับกำลังดำเนินการด้วยสีนั้นไม่ได้ ต้องใช้ gold-ink
+// เดิมแถบใช้สีอีกชุดแยกจากโดนัท และ awaiting_budget ตกไป default สีเทาในโดนัท
 function getStatusColor(status: CaseStatus): string {
   switch (status) {
     case 'pending':
+      return 'var(--color-muted)';
     case 'received':
-      return 'var(--color-accent)';
+      return 'var(--color-accent-strong)';
     case 'reviewing':
     case 'awaiting_budget':
     case 'assigned':
-      return 'var(--color-accent-gold)';
+      return 'var(--color-warning-ink)';
     case 'in_progress':
-      return 'var(--color-warning)';
+      return 'var(--color-gold-ink)';
     case 'done':
     case 'closed':
-      return 'var(--color-success)';
+      return 'var(--color-success-ink)';
     case 'rejected':
-      return 'var(--color-danger)';
+      return 'var(--color-danger-ink)';
     default: {
       const _exhaustive: never = status;
       void _exhaustive;
@@ -195,14 +198,15 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
           {/* Interactive Status List (Col 7) */}
           <div className="min-w-0 @3xl:col-span-7">
             <ul className="space-y-2">
-              {validItems.map((item) => {
-                const isHovered = activeStatus === item.status;
+              {segments.map((seg) => {
+                const isHovered = activeStatus === seg.status;
                 return (
-                  <li key={item.status}>
+                  <li key={seg.status}>
                     <Link
-                      href={`/admin/reports?status=${item.status}`}
-                      aria-label={`ดูเรื่องสถานะ ${item.label} จำนวน ${item.count} เรื่อง`}
-                      onMouseEnter={() => setActiveStatus(item.status)}
+                      data-status={seg.status}
+                      href={`/admin/reports?status=${seg.status}`}
+                      aria-label={`ดูเรื่องสถานะ ${seg.label} จำนวน ${seg.count} เรื่อง`}
+                      onMouseEnter={() => setActiveStatus(seg.status)}
                       onMouseLeave={() => setActiveStatus(null)}
                       className={cn(
                         'group grid min-w-0 grid-cols-[clamp(7rem,44%,12rem)_minmax(0,1fr)_2.75rem_1rem] items-center gap-x-3 rounded-lg p-2 transition',
@@ -214,22 +218,22 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                           เดิมเป็น flex-wrap ต่อจากป้ายที่ยาวตามข้อความ จุดเริ่มแถบ
                           จึงเยื้องไม่ตรงกันในแนวตั้ง ป้าย truncate เต็มคอลัมน์
                           (ข้อความล้นมี ClipText tooltip) และแถบขั้นต่ำ 3px ให้ค่า > 0 เห็นได้ */}
-                      <CaseStatusBadge status={item.status} truncate />
+                      <CaseStatusBadge status={seg.status} truncate />
 
                       <div className="min-w-0">
                         <div className="h-2 overflow-hidden rounded-pill bg-ink/10 ring-1 ring-ink/5 ring-inset">
                           <div
                             className="h-full min-w-[3px] rounded-pill transition-all duration-slow ease-out-expo"
                             style={{
-                              width: `${(item.count / maxCount) * 100}%`,
-                              backgroundColor: getStatusColor(item.status),
+                              width: `${(seg.count / maxCount) * 100}%`,
+                              backgroundColor: seg.colorVar,
                             }}
                           />
                         </div>
                       </div>
 
                       <span className="text-right text-xs font-bold tabular-nums text-ink group-hover:text-accent-strong">
-                        {item.count.toLocaleString('th-TH')}
+                        {seg.count.toLocaleString('th-TH')}
                       </span>
 
                       <ChevronRight

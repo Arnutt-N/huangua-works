@@ -91,6 +91,10 @@
    * ค่าใหม่ให้ 6.5:1 ทั้งชุด (AA สำหรับข้อความปกติ) */
   --color-success-ink: oklch(42% 0.13 160);
   --color-warning-ink: oklch(45% 0.12 70);
+  /* § gold-ink คือสี fill ของสถานะกำลังดำเนินการในกราฟ (โดนัทและแถบสัดส่วนใช้ร่วมกัน)
+   * accent-gold กับ warning มีค่าเท่ากันเป๊ะทั้งสองธีมจนสองสถานะแยกด้วยสีไม่ได้
+   * ค่านี้เข้มพอผ่าน 3:1 บนพื้นการ์ดทั้งสองธีม และเป็นโทนทองแยกจาก warning-ink */
+  --color-gold-ink: oklch(50% 0.13 80);
   --color-danger-ink: oklch(45% 0.19 25);
 
   /* font (Noto Sans Thai self-host ผ่าน next/font; --font-noto ถูก set ที่ <html>) */
@@ -173,6 +177,7 @@
   /* dark: กลับทิศ — ink สว่างกว่าพื้น soft ที่เข้ม */
   --color-success-ink: oklch(78% 0.14 160);
   --color-warning-ink: oklch(85% 0.12 80);
+  --color-gold-ink: oklch(76% 0.13 80);
   --color-danger-ink: oklch(75% 0.18 22);
 }
 
@@ -202,6 +207,7 @@
   --color-warning: var(--color-warning);
   --color-warning-soft: var(--color-warning-soft);
   --color-warning-ink: var(--color-warning-ink);
+  --color-gold-ink: var(--color-gold-ink);
   --color-danger: var(--color-danger);
   --color-danger-soft: var(--color-danger-soft);
   --color-danger-ink: var(--color-danger-ink);

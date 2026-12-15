@@ -20,6 +20,26 @@ const ITEMS: StatusBreakdownItem[] = [
   { status: 'done', count: 235, label: 'เสร็จสิ้น' },
 ];
 
+// ชุดครบ 9 สถานะสำหรับล็อกความหมายสี — ITEMS ด้านบนมาจากข้อมูลจริงวันนั้นและมีแค่ 6 สถานะ
+const ALL_ITEMS: StatusBreakdownItem[] = [
+  ...ITEMS,
+  { status: 'assigned', count: 7, label: 'มอบหมาย' },
+  { status: 'closed', count: 12, label: 'ปิดเรื่อง' },
+  { status: 'rejected', count: 2, label: 'ไม่ดำเนินการ' },
+];
+
+const EXPECTED_COLOR: Record<StatusBreakdownItem['status'], string> = {
+  pending: 'var(--color-muted)',
+  received: 'var(--color-accent-strong)',
+  reviewing: 'var(--color-warning-ink)',
+  awaiting_budget: 'var(--color-warning-ink)',
+  assigned: 'var(--color-warning-ink)',
+  in_progress: 'var(--color-gold-ink)',
+  done: 'var(--color-success-ink)',
+  closed: 'var(--color-success-ink)',
+  rejected: 'var(--color-danger-ink)',
+};
+
 function dashLengths(container: HTMLElement): number[] {
   return Array.from(container.querySelectorAll('svg circle[role="button"]')).map((c) => {
     const first = (c.getAttribute('stroke-dasharray') ?? '0').split(' ')[0] ?? '0';
@@ -70,19 +90,15 @@ describe('StatusDonutChart', () => {
   });
 
   it('สีแถบสัดส่วนตรงกับสีชิ้นโดนัทของสถานะเดียวกันทุกสถานะ', () => {
-    const { container } = render(<StatusDonutChart items={ITEMS} />);
-    const sliceColorByLabel = new Map(
-      Array.from(container.querySelectorAll('svg circle[role="button"]')).map((c) => [
-        c.getAttribute('aria-label')?.split(' ')[0],
-        c.getAttribute('stroke'),
-      ]),
-    );
-    const bars = Array.from(container.querySelectorAll('ul a div[style]'));
-    expect(bars).toHaveLength(ITEMS.length);
-    ITEMS.forEach((item, i) => {
-      expect(bars[i]?.getAttribute('style')).toContain(
-        `background-color: ${sliceColorByLabel.get(item.label)}`,
-      );
-    });
+    const { container } = render(<StatusDonutChart items={ALL_ITEMS} />);
+    const slices = Array.from(container.querySelectorAll('svg circle[role="button"]'));
+    for (const item of ALL_ITEMS) {
+      const expected = EXPECTED_COLOR[item.status];
+      const slice = slices.find((c) => c.getAttribute('aria-label')?.startsWith(item.label));
+      expect(slice?.getAttribute('stroke'), item.status).toBe(expected);
+      const row = container.querySelector(`a[data-status="${item.status}"]`);
+      const bar = row?.querySelector('div[style]');
+      expect(bar?.getAttribute('style'), item.status).toContain(`background-color: ${expected}`);
+    }
   });
 });
