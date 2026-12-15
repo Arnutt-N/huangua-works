@@ -79,10 +79,17 @@ describe('StatusDonutChart', () => {
 
     const rows = Array.from(container.querySelectorAll('ul a'));
     expect(rows).toHaveLength(ITEMS.length);
-    const templates = rows.map((r) => r.className.match(/grid-cols-\[[^\]]+\]/)?.[0]);
-    expect(templates[0]).toBeTruthy();
-    expect(new Set(templates).size).toBe(1);
-    for (const row of rows) expect(row.className).not.toContain('flex-wrap');
+    for (const row of rows) {
+      expect(row.className).toContain(
+        'grid-cols-[clamp(7rem,44%,12rem)_minmax(0,1fr)_2.75rem_1rem]',
+      );
+      expect(row.className).toContain('[grid-template-areas:"badge_bar_count_chev"]');
+      expect(row.className).toContain('@max-[26rem]:grid-cols-[minmax(0,1fr)_auto_1rem]');
+      expect(row.className).toContain(
+        '@max-[26rem]:[grid-template-areas:"badge_count_chev"_"bar_bar_bar"]',
+      );
+      expect(row.className).not.toContain('flex-wrap');
+    }
 
     const badge = screen.getByText('รออนุมัติงบประมาณ');
     expect(badge.className).toContain('truncate');

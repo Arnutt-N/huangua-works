@@ -209,7 +209,8 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                       onMouseEnter={() => setActiveStatus(seg.status)}
                       onMouseLeave={() => setActiveStatus(null)}
                       className={cn(
-                        'group grid min-w-0 grid-cols-[clamp(7rem,44%,12rem)_minmax(0,1fr)_2.75rem_1rem] items-center gap-x-3 rounded-lg p-2 transition',
+                        'group grid min-w-0 grid-cols-[clamp(7rem,44%,12rem)_minmax(0,1fr)_2.75rem_1rem] [grid-template-areas:"badge_bar_count_chev"] items-center gap-x-3 rounded-lg p-2 transition',
+                        '@max-[26rem]:grid-cols-[minmax(0,1fr)_auto_1rem] @max-[26rem]:[grid-template-areas:"badge_count_chev"_"bar_bar_bar"] @max-[26rem]:gap-y-1.5',
                         'hover:bg-surface-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong',
                         isHovered && 'bg-surface-raised ring-1 ring-border',
                       )}
@@ -217,13 +218,15 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                       {/* § grid คอลัมน์คงที่ทุกแถว: ป้าย | แถบ | จำนวน | ลูกศร
                           เดิมเป็น flex-wrap ต่อจากป้ายที่ยาวตามข้อความ จุดเริ่มแถบ
                           จึงเยื้องไม่ตรงกันในแนวตั้ง ป้าย truncate เต็มคอลัมน์
-                          (ข้อความล้นมี ClipText tooltip) และแถบขั้นต่ำ 3px ให้ค่า > 0 เห็นได้ */}
-                      <CaseStatusBadge status={seg.status} truncate />
+                          (ข้อความล้นมี ClipText tooltip) แถบขั้นต่ำ 2px ให้ค่า > 0 เห็นได้
+                          การ์ดแคบกว่า 26rem สลับเป็นสองแถว ป้ายและจำนวนอยู่เหนือ
+                          แถบเต็มกว้าง ไม่งั้นรางแถบถูกคอลัมน์ตายตัวบีบจนหายที่จอเล็ก */}
+                      <CaseStatusBadge status={seg.status} truncate className="[grid-area:badge]" />
 
-                      <div className="min-w-0">
+                      <div className="min-w-0 [grid-area:bar]">
                         <div className="h-2 overflow-hidden rounded-pill bg-ink/10 ring-1 ring-ink/5 ring-inset">
                           <div
-                            className="h-full min-w-[3px] rounded-pill transition-all duration-slow ease-out-expo"
+                            className="h-full min-w-[2px] rounded-pill transition-all duration-slow ease-out-expo"
                             style={{
                               width: `${(seg.count / maxCount) * 100}%`,
                               backgroundColor: seg.colorVar,
@@ -232,13 +235,13 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                         </div>
                       </div>
 
-                      <span className="text-right text-xs font-bold tabular-nums text-ink group-hover:text-accent-strong">
+                      <span className="[grid-area:count] text-right text-xs font-bold tabular-nums text-ink group-hover:text-accent-strong">
                         {seg.count.toLocaleString('th-TH')}
                       </span>
 
                       <ChevronRight
                         className={cn(
-                          'h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-ink',
+                          '[grid-area:chev] h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-ink',
                           isHovered ? 'opacity-100' : 'opacity-60',
                         )}
                         aria-hidden="true"
