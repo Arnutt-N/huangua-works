@@ -46,8 +46,7 @@ function getStatusColor(status: CaseStatus): string {
       return 'var(--color-danger-ink)';
     default: {
       const _exhaustive: never = status;
-      void _exhaustive;
-      return 'var(--color-muted)';
+      return _exhaustive;
     }
   }
 }
