@@ -13,7 +13,7 @@
 
 ทั้งสองช่องทางแจ้งเรื่อง (เว็บและ LINE) ไหลลง pipeline เดียวกัน: `createCase()` ใน `src/lib/cases/intake.ts`
 
-วงจรชีวิตเรื่อง: `pending → received → reviewing → assigned → in_progress → done → closed` และ `rejected` เป็นปลายทางอีกทางหนึ่ง การเปลี่ยนสถานะทุกครั้งต้องผ่าน `assertTransition()` ใน `src/lib/cases/state-machine.ts`
+วงจรชีวิตเรื่อง: `pending → received → reviewing → awaiting_budget → assigned → in_progress → done → closed` และ `rejected` เป็นปลายทางอีกทางหนึ่ง การเปลี่ยนสถานะทุกครั้งต้องผ่าน `assertTransition()` ใน `src/lib/cases/state-machine.ts`
 
 ## เทคโนโลยี
 
@@ -48,6 +48,9 @@ npx next dev                 # http://localhost:3000
 | Integration tests (ต้องมี Docker) | `npx vitest run --config vitest.integration.config.ts` |
 | E2E | `npx playwright test` |
 | UI lint gates | `npm run lint:ui` |
+| Contrast gate | `npm run check-contrast` |
+| Chart pairs gate | `npm run check-chart-pairs` |
+| รัน gates รวมแบบเก็บ exit code ต่อคำสั่ง | `node scripts/run-gates.mjs` |
 | สร้าง migration | `npx drizzle-kit generate` |
 | Push schema | `npx drizzle-kit push` |
 
@@ -61,12 +64,12 @@ src/
   components/     UI components ที่ใช้ร่วม
   lib/
     auth/         บทบาทผู้ใช้และ tier authorization (single source ของ truth)
-    cases/        intake, state machine, operations, สถิติ
+    cases/        intake, state machine, operations, สถิติ, แผนผังสีสถานะกลาง
     line/         webhook engine, broadcast, rich menu, แจ้งเตือนคิว (outbox)
     db/           schema, schema gate, query helpers
     system/       probe การเชื่อมต่อภายนอก, cron preflight
   styles/         design tokens (oklch) และ contrast gate
-scripts/          verify-env, verify-schema, seed, lint scripts
+scripts/          verify-env, verify-schema, seed, lint และ helper ตรวจกราฟ (contrast, chart pairs, probe CSS, unslop, run gates)
 drizzle/          migrations (SQL) และ journal
 e2e/              Playwright specs
 ```
@@ -76,6 +79,7 @@ e2e/              Playwright specs
 - เพิ่มบทบาทหรือสถานะเรื่องที่ `src/lib/auth/roles.ts` และ `src/lib/cases/state-machine.ts` เท่านั้น ห้ามเพิ่มตรงใน `schema.ts`
 - ทุกการเปลี่ยนสถานะเรื่องต้องเรียก `assertTransition()` ก่อน
 - คอมเมนต์และข้อความผู้ใช้เป็นภาษาไทย คอมเมนต์ที่ขึ้นต้น `§` อธิบายเหตุผลที่รูปโค้ดเป็นแบบนี้ ห้ามลบ
+- สีของสถานะอ่านจาก `src/lib/cases/status-colors.ts` ที่เดียว ห้ามนิยามสีสถานะซ้ำในคอมโพเนนต์ และสี fill ใหม่ต้องลงทะเบียนคู่ contrast ใน `CONTRAST_PAIRS` เสมอ
 - งานใหม่เริ่มจาก branch ใหม่เสมอ ห้ามแก้บน `main` โดยตรง ขั้นตอนเต็มอยู่ใน `AGENTS.md`
 
 ## เอกสารเพิ่มเติม
@@ -87,4 +91,4 @@ e2e/              Playwright specs
 
 ## สถานะล่าสุด
 
-ณ ธันวาคม 2569: ปิดผลตรวจโค้ด pstack ฉบับ 2026-12-06 (R1–R12) และ deferred F-013/F-014 แล้ว merge ผ่าน PR #256, #257, #258, #259 — รวม migration 0050/0051, outbox แจ้งเตือนคิว (fencing ทุก transition บนสถานะปัจจุบันและ attempts), schema gate ที่เข้มขึ้น, audit หลัง merge ของ outbox/stats/broadcast และ README ชุดนี้ production ผ่าน `verify-schema` โหมด migrated แล้ว (PASS 72 รายการ ณ `e3b152c` วันที่ 13 ธันวาคม 2569) ดูรายละเอียดการเปลี่ยนแปลงใน git log
+ณ 16 ธันวาคม 2569 main อยู่ที่ `380677c` ครับ งานล่าสุดที่รวมแล้วคือการจัดแนวแถบสัดส่วนหน้า `/admin` ให้เริ่มตรงกันทุกแถวพร้อมแผนผังสีสถานะกลางไฟล์เดียว (PR #262 และ #265) สคริปต์ตรวจว่าสี fill ของกราฟมีคู่ contrast ครบ (PR #264) สคริปต์เสริมสำหรับรัน gates, probe CSS, สแกน unslop และตั้งค่า worktree บน Windows (PR #266) และป้ายสถานะที่หดตามข้อความชิดซ้ายรวมหน้า pmqa (PR #267) ครับ deployment production ของ commit ล่าสุดสำเร็จแล้วครับ ส่วนงานตรวจโค้ดรอบต้นเดือนธันวาคม (F-001 ถึง F-014) ปิดไปก่อนหน้านี้แล้วผ่าน PR #255, #256, #257 และ #259 ซึ่งรวม migration 0050/0051, outbox แจ้งเตือนคิวแบบ lease transition และ schema gate ที่เข้มขึ้นครับ ดูรายละเอียดทั้งหมดใน git log
