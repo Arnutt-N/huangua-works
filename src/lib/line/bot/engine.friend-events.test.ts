@@ -51,6 +51,7 @@ vi.mock('./case-flow', () => ({
 vi.mock('@/lib/cases/citizen-access', () => ({ findTrackableCase: vi.fn(async () => null) }));
 
 import { handleEvent } from './engine';
+import { getChatSetting } from '../settings';
 import { createRecordingTransport } from '../conversation/recording-transport';
 import { getWelcomeMessages } from './welcome';
 
@@ -68,6 +69,9 @@ function friendEvent(type: 'follow' | 'unfollow', webhookEventId: string) {
 describe('handleEvent · friend events', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // § คืน implementation เดิมของ factory — mockImplementation ในเคสเดียวรั่วข้ามเคสได้เพราะ clearAllMocks ไม่คืนค่า
+    vi.mocked(getChatSetting).mockImplementation((async (key: string) =>
+      key === 'welcome_message' ? 'สวัสดี {display_name} ครั้งที่ {follow_count}' : true) as never);
     recordMock.mockResolvedValue(true);
     followCountMock.mockResolvedValue(3);
   });
@@ -79,6 +83,15 @@ describe('handleEvent · friend events', () => {
     const reply = transport.calls.find((c) => c.kind === 'reply');
     expect(reply?.kind).toBe('reply');
     if (reply?.kind === 'reply') expect((reply.messages[0] as { text?: string }).text).toContain('ครั้งที่ 3');
+  });
+
+  it('บอทปิด follow บันทึก event อย่างเดียวไม่ส่ง welcome', async () => {
+    vi.mocked(getChatSetting).mockImplementation((async (key: string) =>
+      key === 'bot_enabled' ? false : key === 'welcome_message' ? 'สวัสดี {display_name}' : true) as never);
+    const transport = createRecordingTransport();
+    await handleEvent(friendEvent('follow', 'evt-disabled'), transport);
+    expect(recordMock).toHaveBeenCalledWith(expect.anything(), 'user-pk-1', 'follow', 'evt-disabled');
+    expect(transport.calls.filter((c) => c.kind === 'reply' || c.kind === 'push')).toHaveLength(0);
   });
 
   it('unfollow บันทึก event อย่างเดียว ไม่ตอบกลับ', async () => {

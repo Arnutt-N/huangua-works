@@ -710,6 +710,8 @@ async function handleFollowEvent(
 ): Promise<LineOutgoingMessage[]> {
   // § บันทึก friend event ก่อน (best-effort) เพื่อให้ {follow_count} รวมครั้งนี้ — พังห้ามล้ม welcome
   await recordFriendEvent(db, lineUserPk, 'follow', event.webhookEventId).catch(() => false);
+  const botEnabled = prepared?.botEnabled ?? await getChatSetting('bot_enabled', db, settingsScope);
+  if (!botEnabled) return [];
   const followCount = await getFollowCount(db, lineUserPk).catch(() => null);
   // § โปรไฟล์ดึงแบบ best-effort — พังหรือไม่มียังต้องส่ง welcome ต่อ (display_name ว่าง)
   const profile = prepared
