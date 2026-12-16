@@ -53,6 +53,7 @@ export function SettingsClient() {
           handoff_keywords: keywords.split(',').map((k) => k.trim()).filter(Boolean),
           business_hours: data.business_hours,
           bot_enabled: data.bot_enabled,
+          bot_engine_v2: data.bot_engine_v2,
           line_notify_enabled: data.line_notify_enabled,
         }),
       'บันทึกตั้งค่าสำเร็จ',
@@ -280,6 +281,17 @@ export function SettingsClient() {
               className="h-5 w-5 rounded border-border accent-accent"
             />
             <span className="text-sm font-medium text-ink">เปิดใช้งานบอทตอบอัตโนมัติ</span>
+          </label>
+
+          <label className="flex min-h-touch items-center gap-3">
+            <input
+              type="checkbox"
+              aria-label="ใช้ intent matching (bot_engine_v2)"
+              checked={data.bot_engine_v2}
+              onChange={(e) => setData((prev) => (prev ? { ...prev, bot_engine_v2: e.target.checked } : prev))}
+              className="h-5 w-5 rounded border-border accent-accent"
+            />
+            <span className="text-sm font-medium text-ink">ใช้ intent matching (bot_engine_v2)</span>
           </label>
 
           <label className="flex min-h-touch items-center gap-3">
