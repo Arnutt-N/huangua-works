@@ -5,7 +5,8 @@ import { chatCannedResponses } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { parseBody } from '@/lib/api-helpers';
 import { requireStaffApi } from '@/lib/auth/require-staff';
-import { STAFF_ROLES } from '@/lib/auth/roles';
+import { logAudit, AUDIT_ACTIONS } from '@/lib/audit';
+import { ADMIN_ROLES, STAFF_ROLES } from '@/lib/auth/roles';
 import { cannedResponseSchema } from '@/lib/validation';
 import { isUniqueViolation } from '@/lib/db/errors';
 
@@ -38,7 +39,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const authz = await requireStaffApi(STAFF_ROLES);
+  // § เขียนข้อความ canned เป็น config ใช้ร่วมทั้งระบบ — สิทธิ์ระดับ admin ส่วนอ่าน/use คง STAFF
+  const authz = await requireStaffApi(ADMIN_ROLES);
   if (!authz.ok) return authz.response;
 
   const result = await parseBody(cannedResponseSchema, request);
@@ -62,6 +64,15 @@ export async function POST(request: Request) {
     }
     throw error;
   }
+
+  await logAudit({
+    userId: authz.ctx.user.id,
+    action: AUDIT_ACTIONS.CANNED_CREATE,
+    resource: 'chat_canned_responses',
+    resourceId: id,
+    ipAddress: authz.ctx.ipAddress,
+    userAgent: authz.ctx.userAgent,
+  });
 
   return NextResponse.json({ ok: true, id }, { status: 201 });
 }

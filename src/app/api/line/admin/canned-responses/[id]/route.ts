@@ -4,7 +4,8 @@ import { getDb } from '@/lib/db';
 import { chatCannedResponses } from '@/lib/db/schema';
 import { parseBody } from '@/lib/api-helpers';
 import { requireStaffApi } from '@/lib/auth/require-staff';
-import { STAFF_ROLES } from '@/lib/auth/roles';
+import { logAudit, AUDIT_ACTIONS } from '@/lib/audit';
+import { ADMIN_ROLES } from '@/lib/auth/roles';
 import { cannedResponseUpdateSchema } from '@/lib/validation';
 import { isUniqueViolation } from '@/lib/db/errors';
 
@@ -14,7 +15,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const authz = await requireStaffApi(STAFF_ROLES);
+  const authz = await requireStaffApi(ADMIN_ROLES);
   if (!authz.ok) return authz.response;
 
   const result = await parseBody(cannedResponseUpdateSchema, request);
@@ -38,6 +39,15 @@ export async function PATCH(
     throw error;
   }
 
+  await logAudit({
+    userId: authz.ctx.user.id,
+    action: AUDIT_ACTIONS.CANNED_UPDATE,
+    resource: 'chat_canned_responses',
+    resourceId: id,
+    ipAddress: authz.ctx.ipAddress,
+    userAgent: authz.ctx.userAgent,
+  });
+
   return NextResponse.json({ ok: true });
 }
 
@@ -45,7 +55,7 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const authz = await requireStaffApi(STAFF_ROLES);
+  const authz = await requireStaffApi(ADMIN_ROLES);
   if (!authz.ok) return authz.response;
 
   const { id } = await params;
@@ -61,6 +71,15 @@ export async function DELETE(
     .returning({ id: chatCannedResponses.id });
 
   if (!deleted) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+  await logAudit({
+    userId: authz.ctx.user.id,
+    action: AUDIT_ACTIONS.CANNED_DELETE,
+    resource: 'chat_canned_responses',
+    resourceId: id,
+    ipAddress: authz.ctx.ipAddress,
+    userAgent: authz.ctx.userAgent,
+  });
 
   return NextResponse.json({ ok: true });
 }
