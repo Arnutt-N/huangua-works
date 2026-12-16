@@ -9,7 +9,7 @@ import type { ConversationMode } from '../chat-modes';
 vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
 
 import { broadcast } from '../sse/broadcaster';
-import { recordBotReplies, recordInboundMessage, sendAdminReply } from './message-service';
+import { insertAdminMessage, recordBotReplies, recordInboundMessage, sendAdminReply } from './message-service';
 import { createRecordingTransport } from './recording-transport';
 
 const created: string[] = [];
@@ -300,6 +300,63 @@ describe('sendAdminReply', () => {
     expect(result.kind).toBe('not_claimable');
     expect(transport.calls.filter((c) => c.kind === 'push')).toHaveLength(1);
     expect(await loadMessages(id)).toHaveLength(1);
+  });
+
+  test('แถว sending เก่าใน dedup branch → retry push ซ้ำจริงจบ sent แถวเดียว', async () => {
+    const id = await createConv('human_active');
+    const db = await getDb();
+    const tempId = `t-stale-${id}`;
+    const rowId = generateId();
+    await db.insert(chatMessages).values({
+      id: rowId, conversationId: id, sender: 'admin', messageType: 'text',
+      textContent: 'ค้างอยู่', adminUserId: ADMIN, clientTempId: tempId,
+      metadata: { pushStatus: 'sending' }, createdAt: new Date(Date.now() - 120_000),
+    });
+    const transport = createRecordingTransport();
+    const result = await sendAdminReply({ conversationId: id, adminUserId: ADMIN, text: 'ค้างอยู่', clientTempId: tempId }, transport);
+    expect(result).toEqual({ kind: 'duplicate', messageId: rowId, pushStatus: 'sent' });
+    expect(transport.calls.filter((c) => c.kind === 'push')).toHaveLength(1);
+    expect(await loadMessages(id)).toHaveLength(1);
+    expect((await loadMessages(id))[0]!.metadata).toEqual({ pushStatus: 'sent' });
+  });
+
+  test('แถว sending สดใน dedup branch → pending ไม่ push ไม่เปลี่ยนสถานะ', async () => {
+    const id = await createConv('human_active');
+    const db = await getDb();
+    const tempId = `t-fresh-${id}`;
+    const rowId = generateId();
+    await db.insert(chatMessages).values({
+      id: rowId, conversationId: id, sender: 'admin', messageType: 'text',
+      textContent: 'เพิ่งส่ง', adminUserId: ADMIN, clientTempId: tempId,
+      metadata: { pushStatus: 'sending' }, createdAt: new Date(Date.now() - 10_000),
+    });
+    const transport = createRecordingTransport();
+    const result = await sendAdminReply({ conversationId: id, adminUserId: ADMIN, text: 'เพิ่งส่ง', clientTempId: tempId }, transport);
+    expect(result).toEqual({ kind: 'pending', messageId: rowId, pushStatus: 'sending' });
+    expect(transport.calls).toHaveLength(0);
+    expect((await loadMessages(id))[0]!.metadata).toEqual({ pushStatus: 'sending' });
+  });
+
+  test('insertAdminMessage ผู้ชนะ race แบบ sending เก่า → stale_sending และแบบสด → sending_fresh', async () => {
+    const id = await createConv('human_active');
+    const db = await getDb();
+    const seed = async (tempId: string, ageMs: number) => {
+      const rowId = generateId();
+      await db.insert(chatMessages).values({
+        id: rowId, conversationId: id, sender: 'admin', messageType: 'text',
+        textContent: 'แข่งกัน', adminUserId: ADMIN, clientTempId: tempId,
+        metadata: { pushStatus: 'sending' }, createdAt: new Date(Date.now() - ageMs),
+      });
+      return rowId;
+    };
+    const staleTemp = `t-race-stale-${id}`;
+    const staleId = await seed(staleTemp, 120_000);
+    const stale = await insertAdminMessage(db, { id, lineUserIdHash: null }, { conversationId: id, adminUserId: ADMIN, text: 'แข่ง', clientTempId: staleTemp }, 'sending');
+    expect(stale).toMatchObject({ kind: 'stale_sending', messageId: staleId });
+    const freshTemp = `t-race-fresh-${id}`;
+    const freshId = await seed(freshTemp, 10_000);
+    const fresh = await insertAdminMessage(db, { id, lineUserIdHash: null }, { conversationId: id, adminUserId: ADMIN, text: 'แข่ง', clientTempId: freshTemp }, 'sending');
+    expect(fresh).toMatchObject({ kind: 'sending_fresh', messageId: freshId });
   });
 
   test('persist ก่อน push เสมอ — แถว DB เกิดก่อน push ถูกเรียก (กัน ghost message)', async () => {

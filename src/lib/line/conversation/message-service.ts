@@ -207,6 +207,8 @@ export type SendAdminReplyResult =
   | { kind: 'duplicate'; messageId: string; pushStatus: 'sent' }
   | { kind: 'push_failed'; messageId: string; pushStatus: 'failed' }
   | { kind: 'pending'; messageId: string; pushStatus: 'sending' }
+  | { kind: 'stale_sending'; messageId: string; pushStatus: 'sending' }
+  | { kind: 'sending_fresh'; messageId: string; pushStatus: 'sending' }
   | { kind: 'not_claimable' }
   | { kind: 'not_found' };
 
@@ -254,7 +256,7 @@ export async function sendAdminReply(
   // (คง route เดิม: สำเร็จแล้วไม่ push ซ้ำ — ไม่งั้นประชาชนได้ข้อความเดิมสองรอบ)
   if (input.clientTempId) {
     const [existing] = await db
-      .select({ id: chatMessages.id, metadata: chatMessages.metadata })
+      .select({ id: chatMessages.id, metadata: chatMessages.metadata, createdAt: chatMessages.createdAt })
       .from(chatMessages)
       .where(
         and(
@@ -264,8 +266,12 @@ export async function sendAdminReply(
       )
       .limit(1);
     if (existing) {
-      if (getPushStatus(existing.metadata) !== 'failed') {
+      const retryDecision = decideSendingRetry(getPushStatus(existing.metadata), existing.createdAt, new Date());
+      if (retryDecision === 'duplicate') {
         return { kind: 'duplicate', messageId: existing.id, pushStatus: 'sent' };
+      }
+      if (retryDecision === 'pending') {
+        return { kind: 'pending', messageId: existing.id, pushStatus: 'sending' };
       }
       try {
         await transport.push(rawLineUserId, [{ type: 'text', text: input.text }]);
@@ -284,6 +290,33 @@ export async function sendAdminReply(
   // push หลุดออกไป (ghost message: ประชาชนได้ข้อความที่ไม่มีใน DB) ต่างจากลำดับเดิม
   // push → insert ที่ push สำเร็จแต่ insert ล้มแล้วกู้ไม่ได้
   const pending = await insertAdminMessage(db, conv, input, 'sending');
+  if (pending.kind === 'stale_sending') {
+    try {
+      await transport.push(rawLineUserId, [{ type: 'text', text: input.text }]);
+    } catch {
+      await markPushStatus(db, pending.messageId, 'failed');
+      return { kind: 'push_failed', messageId: pending.messageId, pushStatus: 'failed' };
+    }
+    await markPushStatus(db, pending.messageId, 'sent');
+    await touchConversationAdminReply(db, conv.id, input.text);
+    broadcast({
+      type: 'new_message',
+      conversationId: conv.id,
+      payload: {
+        id: pending.messageId,
+        sender: 'admin',
+        messageType: 'text',
+        textContent: input.text,
+        adminUserId: input.adminUserId,
+        clientTempId: input.clientTempId ?? null,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    return { kind: 'sent', messageId: pending.messageId, pushStatus: 'sent' };
+  }
+  if (pending.kind === 'sending_fresh') {
+    return { kind: 'pending', messageId: pending.messageId, pushStatus: 'sending' };
+  }
   if (pending.kind !== 'pending') return pending;
   try {
     await transport.push(rawLineUserId, [{ type: 'text', text: input.text }]);
@@ -314,6 +347,17 @@ interface ReplyConv {
   lineUserIdHash: string | null;
 }
 
+// § แถว sending ที่โปรเซสตายระหว่าง insert กับ push จะค้างสถานะนี้ — เกิน 60 วินาทีถือว่าพังและ push ซ้ำได้
+const STALE_SENDING_MS = 60_000;
+
+export function decideSendingRetry(pushStatus: string | undefined, createdAt: Date, now: Date): 'duplicate' | 'repush' | 'pending' {
+  if (pushStatus === 'failed') return 'repush';
+  if (pushStatus === 'sending') {
+    return now.getTime() - createdAt.getTime() >= STALE_SENDING_MS ? 'repush' : 'pending';
+  }
+  return 'duplicate';
+}
+
 function getPushStatus(metadata: unknown): string | undefined {
   if (metadata && typeof metadata === 'object' && 'pushStatus' in metadata) {
     return (metadata as { pushStatus?: string }).pushStatus;
@@ -321,7 +365,7 @@ function getPushStatus(metadata: unknown): string | undefined {
   return undefined;
 }
 
-async function insertAdminMessage(
+export async function insertAdminMessage(
   db: Awaited<ReturnType<typeof getDb>>,
   conv: ReplyConv,
   input: AdminReplyInput,
@@ -347,7 +391,7 @@ async function insertAdminMessage(
   // ถ้าแพ้ race (ชน unique client_temp_id) ให้ reuse แถวผู้ชนะจาก DB
   if (!inserted && input.clientTempId) {
     const [winner] = await db
-      .select({ id: chatMessages.id, metadata: chatMessages.metadata })
+      .select({ id: chatMessages.id, metadata: chatMessages.metadata, createdAt: chatMessages.createdAt })
       .from(chatMessages)
       .where(
         and(
@@ -357,7 +401,13 @@ async function insertAdminMessage(
       )
       .limit(1);
     if (winner) {
-      if (getPushStatus(winner.metadata) === 'failed') {
+      const winnerStatus = getPushStatus(winner.metadata);
+      if (winnerStatus === 'sending') {
+        return decideSendingRetry(winnerStatus, winner.createdAt, new Date()) === 'repush'
+          ? { kind: 'stale_sending', messageId: winner.id, pushStatus: 'sending' }
+          : { kind: 'sending_fresh', messageId: winner.id, pushStatus: 'sending' };
+      }
+      if (winnerStatus === 'failed') {
         return { kind: 'push_failed', messageId: winner.id, pushStatus: 'failed' };
       }
       return { kind: 'duplicate', messageId: winner.id, pushStatus: 'sent' };

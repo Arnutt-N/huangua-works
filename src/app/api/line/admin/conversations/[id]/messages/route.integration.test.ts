@@ -160,6 +160,20 @@ describe('POST /api/line/admin/conversations/[id]/messages', () => {
     }
   });
 
+  test('แถว sending สด tempId เดิม → 409 ไม่ push ซ้ำ', async () => {
+    const tempId = `tmp-${generateId()}`;
+    const db = await getDb();
+    await db.insert(chatMessages).values({
+      id: generateId(), conversationId, sender: 'admin', messageType: 'text',
+      textContent: 'ค้างสด', adminUserId: mocks.currentUserId, clientTempId: tempId,
+      metadata: { pushStatus: 'sending' }, createdAt: new Date(Date.now() - 10_000),
+    });
+    const res = await POST(postRequest(conversationId, { text: 'ค้างสด', clientTempId: tempId }), params(conversationId));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'ข้อความกำลังส่งอยู่ รอสักครู่แล้วลองส่งใหม่' });
+    expect(pushBodies()).toHaveLength(0);
+  });
+
   test('LINE ตอบ 500 → 502 pushStatus=failed ไม่ broadcast; retry tempId เดิมสำเร็จ → 200 duplicate', async () => {
     const tempId = `tmp-${generateId()}`;
     fetchMock.mockImplementationOnce(async () => new Response('boom', { status: 500 }));
