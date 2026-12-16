@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   if (!created.ok) {
     return NextResponse.json(
       { error: created.error },
-      { status: created.code === 'duplicate' ? 409 : 422 },
+      { status: created.code === 'duplicate' ? 409 : created.code === 'line_unavailable' ? 502 : 422 },
     );
   }
 

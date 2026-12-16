@@ -137,6 +137,7 @@ export function ConversationList({
   onTogglePin,
   onToggleMute,
   onMarkRead,
+  trimmed,
 }: {
   collapsed: boolean;
   onToggleCollapsed: () => void;
@@ -157,6 +158,7 @@ export function ConversationList({
   onTogglePin: (id: string, pinned: boolean) => void;
   onToggleMute: (id: string, muted: boolean) => void;
   onMarkRead: (id: string) => void;
+  trimmed?: boolean;
 }) {
   const hasQuery = query.trim().length > 0;
 
@@ -219,6 +221,11 @@ export function ConversationList({
             aria-label="ค้นหาการสนทนา"
           />
 
+          {trimmed && (
+            <p role="status" className="px-1 text-xs text-muted">
+              แสดงเฉพาะรายการล่าสุด — ห้องที่เก่ากว่านี้อาจไม่แสดงในหน้านี้
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="กรองการสนทนา">
             {FILTER_CHIPS.map((chip) => {
               const count =

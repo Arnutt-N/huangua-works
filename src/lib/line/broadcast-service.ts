@@ -45,8 +45,10 @@ export function broadcastRetryKey(broadcastId: string, rawIds: readonly string[]
  * 429 retry ตาม Retry-After ถ้ามี (ดู retryDelayMs) ไม่มีใช้ backoff 1s/2s เพื่อให้ broadcast เสร็จในรอบ cron
  * permanent 4xx อื่น, circuit open, Error ทั่วไป → ไม่ retry (retry ซ้ำก็จะล้มเหมือนเดิมและเปลืองโควต้า)
  */
-function isTransientError(error: unknown): boolean {
-  if (error instanceof LineApiError) return error.status === 429 || error.status >= 500;
+/** export เพื่อ unit test การจัดประเภทโดยตรง — พฤติกรรม retry เป็นของ sendBroadcast */
+export function isTransientError(error: unknown): boolean {
+  // § status 0 คือ transport ล้มก่อนได้ HTTP response (postLine ห่อไว้) — ชั่วคราวเหมือน timeout ห้ามจัดถาวร
+  if (error instanceof LineApiError) return error.status === 0 || error.status === 429 || error.status >= 500;
   if (error instanceof LineCircuitOpenError) return false;
   if (error instanceof DOMException && error.name === 'TimeoutError') return true;
   if (error instanceof TypeError) return true;

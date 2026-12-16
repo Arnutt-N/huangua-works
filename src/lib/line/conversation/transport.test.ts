@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpLineTransport } from './transport';
 import { createRecordingTransport } from './recording-transport';
 
+// § getHeaders ของ client.ts ระเบิดเมื่อ token หาย — เทสนี้ยิง client จริงผ่าน mock fetch จึงตั้ง token ปลอมไว้
+process.env.LINE_CHANNEL_ACCESS_TOKEN ??= 'test-token-for-unit-tests';
+
 // § client.ts ห่อ postLine ด้วย circuit breaker (อ่าน Redis state) — test นี้ mock
 // redis ของ breaker ให้ closed เสมอ เพื่อพิสูจน์แค่ transport behavior
 vi.mock('@/lib/upstash', () => ({

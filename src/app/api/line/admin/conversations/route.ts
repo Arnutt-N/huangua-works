@@ -65,10 +65,14 @@ export async function GET(request: Request) {
       ),
     )
     .orderBy(desc(chatConversations.lastMessageAt))
-    .limit(parsed.data.limit);
+    .limit(parsed.data.limit + 1);
+
+  // § fetch เกิน limit หนึ่งแถวเพื่อรู้ว่าถูกตัด — ไม่ต้อง count query แยก และต้องบอกผู้ใช้แทนการซ่อนรายการเงียบ ๆ
+  const trimmed = conversations.length > parsed.data.limit;
+  const visibleRows = trimmed ? conversations.slice(0, parsed.data.limit) : conversations;
 
   // tags: query แยกแล้วประกอบใน JS — เลี่ยง json_agg ผ่าน drizzle
-  const conversationIds = conversations.map((c) => c.id);
+  const conversationIds = visibleRows.map((c) => c.id);
   const tagsByConversation: Record<string, { id: string; name: string; color: string }[]> = {};
   if (conversationIds.length > 0) {
     const tagRows = await db
@@ -91,12 +95,14 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.json(
-    conversations.map((c) => ({
+  return NextResponse.json({
+    conversations: visibleRows.map((c) => ({
       ...c,
       pinned: c.pinned ?? false,
       muted: c.muted ?? false,
       tags: tagsByConversation[c.id] ?? [],
     })),
-  );
+    trimmed,
+    limit: parsed.data.limit,
+  });
 }

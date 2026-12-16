@@ -17,12 +17,16 @@ const EMPTY_CONVERSATIONS: Conversation[] = [];
  * § fetchConversations คืน null ทั้ง network fail และ !res.ok — อ่าน body เองเมื่อ !ok
  * เพื่อไม่ให้ข้อความ server (401 Unauthorized / 403 Forbidden) หายเป็นข้อความทั่วไป
  */
-const loadConversationsAdapter = async (_query: string, opts?: { signal?: AbortSignal }): Promise<ApiResult<Conversation[]>> => {
+const loadConversationsAdapter = async (_query: string, opts?: { signal?: AbortSignal }): Promise<ApiResult<{ conversations: Conversation[]; trimmed: boolean }>> => {
   const res = await fetch('/api/line/admin/conversations', { signal: opts?.signal });
   if (res.ok) {
-    const rows = (await res.json().catch(() => null)) as Conversation[] | null;
-    return rows
-      ? { ok: true, data: rows }
+    const body = (await res.json().catch(() => null)) as
+      | Conversation[]
+      | { conversations?: Conversation[]; trimmed?: boolean }
+      | null;
+    if (Array.isArray(body)) return { ok: true, data: { conversations: body, trimmed: false } };
+    return body?.conversations
+      ? { ok: true, data: { conversations: body.conversations, trimmed: body.trimmed === true } }
       : { ok: false, error: 'โหลดข้อมูลไม่สำเร็จ', status: res.status };
   }
   const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
@@ -41,14 +45,15 @@ export function useConversations() {
     load: loadConversationsAdapter,
     loadingOnReload: false,
   });
-  const conversations = useMemo(() => data ?? EMPTY_CONVERSATIONS, [data]);
+  const conversations = useMemo(() => data?.conversations ?? EMPTY_CONVERSATIONS, [data]);
+  const trimmed = data?.trimmed ?? false;
   // คงชื่อเดิมให้ chat-client และ useMessages เรียกต่อได้โดยไม่ต้องแก้ caller
   const loadConversations = reload;
 
   // pin/mute — optimistic แล้วค่อย sync; พลาดก็ revert ด้วย refetch
   const togglePref = useCallback(
     (id: string, patch: { pinned?: boolean; muted?: boolean }) => {
-      setData((prev) => prev?.map((c) => (c.id === id ? { ...c, ...patch } : c)) ?? null);
+      setData((prev) => (prev ? { ...prev, conversations: prev.conversations.map((c) => (c.id === id ? { ...c, ...patch } : c)) } : null));
       void putPrefs(id, patch).then((ok) => {
         if (!ok) void reload();
       });
@@ -59,7 +64,7 @@ export function useConversations() {
   // เคลียร์ unread ทันทีตอนเปิดห้อง — ไม่รอ broadcast กลับมา
   const markReadLocal = useCallback(
     (id: string) => {
-      setData((prev) => prev?.map((c) => (c.id === id ? { ...c, unreadAdmin: 0 } : c)) ?? null);
+      setData((prev) => (prev ? { ...prev, conversations: prev.conversations.map((c) => (c.id === id ? { ...c, unreadAdmin: 0 } : c)) } : null));
     },
     [setData],
   );
@@ -97,6 +102,7 @@ export function useConversations() {
 
   return {
     conversations,
+    trimmed,
     visible,
     counts,
     loading,

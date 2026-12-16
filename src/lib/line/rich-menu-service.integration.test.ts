@@ -120,4 +120,14 @@ describe('syncRichMenu recreate', () => {
     expect(line.created).toHaveLength(1);
     expect((await readMenu()).lineRichMenuId).toBe('line-new-1');
   });
+
+  test('create ติด circuit เปิด → code line_unavailable และยังบันทึก syncStatus error', async () => {
+    await seedMenu({});
+    const { LineCircuitOpenError } = await import('@/lib/line/circuit-breaker');
+    const { createLineRichMenu } = await import('@/lib/line/client');
+    vi.mocked(createLineRichMenu).mockRejectedValueOnce(new LineCircuitOpenError('/richmenu/create'));
+    const res = await syncRichMenu(menuId);
+    expect(res).toMatchObject({ ok: false, code: 'line_unavailable' });
+    expect((await readMenu()).syncStatus).toBe('error');
+  });
 });
