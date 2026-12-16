@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb, type DbOrTx } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
-import { lineUsers, chatConversations, chatMessages, lineWebhookEvents, chatCsatResponses } from '@/lib/db/schema';
+import { lineUsers, chatConversations, chatMessages, lineWebhookEvents } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import type { LineWebhookEvent, LineMessageEvent, LineFollowEvent, LinePostbackEvent, LineOutgoingMessage, LineProfile } from '../types';
 import type { ConversationMode } from '../chat-modes';
@@ -186,7 +186,7 @@ export async function runEventEffects(
     case 'follow':
       return handleFollowEvent(db, event, lineUser.id, conversation.id, transport, prepared, settingsScope);
     case 'postback':
-      return handlePostbackEvent(db, event, conversation.id);
+      return handlePostbackEvent(db, event, conversation.id, conversation.mode, settingsScope);
     case 'unfollow':
       // § บันทึก event อย่างเดียว ไม่ตอบกลับ (unfollow ไม่มี replyToken ให้ใช้อยู่แล้ว)
       await recordFriendEvent(db, lineUser.id, 'unfollow', event.webhookEventId).catch(() => false);
@@ -724,7 +724,7 @@ async function handleFollowEvent(
   return replies;
 }
 
-async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, conversationId: string): Promise<LineOutgoingMessage[]> {
+async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, conversationId: string, mode: ConversationMode, settingsScope?: ChatSettingsScope): Promise<LineOutgoingMessage[]> {
   await db.insert(chatMessages).values({
     id: generateId(),
     conversationId,
@@ -753,6 +753,14 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
 
   const confirmData = parseConfirmPostback(event.postback.data);
   if (!confirmData) return [];
+
+  // § gate อยู่หลัง CSAT เท่านั้น — ห้องที่ปิดงานแล้วอยู่ในมือเจ้าหน้าที่เป็นปกติ แบบสำรวจต้องไม่โดนบล็อกตาม confirm
+  const botEnabled = await getChatSetting('bot_enabled', db, settingsScope);
+  if (!botEnabled || isHumanHandled(mode)) {
+    const replies: LineOutgoingMessage[] = [{ type: 'text', text: 'เจ้าหน้าที่กำลังดูแลเรื่องนี้ต่อค่ะ' }];
+    await persistBotReplies(db, conversationId, replies);
+    return replies;
+  }
 
   const lineUser = await findLineUserByRaw(db, event.source.userId);
   const botState = (lineUser?.botState as CaseFlowState | null) ?? null;
