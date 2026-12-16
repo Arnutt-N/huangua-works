@@ -20,7 +20,10 @@ async function jsonOrNull<T>(res: Response): Promise<T | null> {
 
 export async function fetchConversations(): Promise<Conversation[] | null> {
   const res = await fetch('/api/line/admin/conversations');
-  return jsonOrNull<Conversation[]>(res);
+  const body = await jsonOrNull<Conversation[] | { conversations: Conversation[] }>(res);
+  if (!body) return null;
+  // § endpoint คืน envelope {conversations, trimmed, limit} — ผู้เรียกคาด array ตรง ๆ (รองรับ array ล้วนเดิมด้วย)
+  return Array.isArray(body) ? body : body.conversations;
 }
 
 export interface ConversationPage {

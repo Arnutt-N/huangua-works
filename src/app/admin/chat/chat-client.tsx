@@ -28,6 +28,7 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
 
   const {
     conversations,
+    trimmed,
     visible,
     counts,
     loading,
@@ -164,6 +165,7 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
           )
         )}
         <ConversationList
+          trimmed={trimmed}
           collapsed={!listOpen}
           onToggleCollapsed={() => setListOpen((v) => !v)}
           visible={visible}
