@@ -11,7 +11,9 @@ vi.mock('@/lib/auth/require-staff', () => ({
   })),
 }));
 
+
 import { GET } from './route';
+import { POST as SEND_POST } from './send/route';
 
 const ids: string[] = [];
 
@@ -69,5 +71,28 @@ describe('GET /broadcasts/[id]', () => {
     expect(res.status).toBe(404);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.error).toBe('ไม่พบ broadcast');
+  });
+});
+
+describe('POST /broadcasts/[id]/send', () => {
+  test('ยิงพร้อมกันสองครั้งบน draft: ผู้ชนะหนึ่งราย อีกฝั่ง 409 และยิง LINE ครั้งเดียว', async () => {
+    const id = await seedBroadcast({ status: 'draft' });
+    const fetchMock = vi.fn(async (url: unknown) => {
+      void url;
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const call = () => SEND_POST(
+        new Request(`http://localhost:3000/api/line/admin/broadcasts/${id}/send`, { method: 'POST' }),
+        { params: Promise.resolve({ id }) },
+      );
+      const [a, b] = await Promise.all([call(), call()]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      const broadcastCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/message/broadcast'));
+      expect(broadcastCalls).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
