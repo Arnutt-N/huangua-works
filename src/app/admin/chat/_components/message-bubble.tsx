@@ -2,7 +2,7 @@
 
 import { AlertCircle, Bot, CheckCheck, RefreshCw, User, UserCheck } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { formatTime } from '../_lib/format';
+import { flexContentsText, formatLocationText, formatTime } from '../_lib/format';
 import type { Message } from '../_lib/types';
 import { useMediaReadUrl } from '../_lib/use-media-read-url';
 import { LineAvatar } from './line-avatar';
@@ -142,7 +142,13 @@ export function MessageBubble({
           ) : (msg.messageType === 'image' || msg.messageType === 'file' || msg.messageType === 'video' || msg.messageType === 'audio') && msg.metadata?.skipped ? (
             <span className="text-muted">รับไฟล์ไม่สำเร็จ ({mediaSkippedLabel(msg.metadata.skipped)}): ขอให้ผู้ใช้ส่งใหม่อีกครั้ง</span>
           ) : (
-            (msg.textContent ?? `[${msg.messageType}]`)
+            (msg.messageType === 'flex'
+              ? flexContentsText(msg.flexPayload) || 'ข้อความ Flex'
+              : msg.messageType === 'location'
+                ? formatLocationText(msg.locationData)
+                : msg.messageType === 'sticker' && msg.metadata?.stickerId
+                  ? `สติกเกอร์ #${msg.metadata.stickerId}`
+                  : (msg.textContent ?? `[${msg.messageType}]`))
           )}
         </div>
         <span className="flex items-center gap-1 px-1 text-xs text-muted">

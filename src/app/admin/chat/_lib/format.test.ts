@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatRelativeTime } from './format';
+import { flexContentsText, formatLocationText, formatRelativeTime } from './format';
 
 const NOW = Date.UTC(2026, 9, 23, 4, 0, 0);
 function ago(ms: number): string {
@@ -44,5 +44,33 @@ describe('formatRelativeTime', () => {
 
   it('null = สตริงว่าง', () => {
     expect(formatRelativeTime(null)).toBe('');
+  });
+});
+
+describe('flexContentsText', () => {
+  it('เก็บข้อความ text ใน body ของบับเบิล', () => {
+    const contents = { type: 'bubble', body: { type: 'box', contents: [{ type: 'text', text: 'หัวข้อ' }, { type: 'text', text: 'รายละเอียด' }] } };
+    expect(flexContentsText(contents)).toBe('หัวข้อ รายละเอียด');
+  });
+
+  it('ไม่มี body เดินทั้งก้อน', () => {
+    expect(flexContentsText({ contents: [{ type: 'text', text: 'ก' }] })).toBe('ก');
+  });
+
+  it('ข้อมูลผิดชนิดคืนสตริงว่าง', () => {
+    expect(flexContentsText(null)).toBe('');
+    expect(flexContentsText('ข้อความ')).toBe('');
+    expect(flexContentsText({ type: 'bubble' })).toBe('');
+  });
+});
+
+describe('formatLocationText', () => {
+  it('ต่อชื่อและที่อยู่ด้วยวรรค', () => {
+    expect(formatLocationText({ title: 'วัดหัวงัว', address: 'ม.3' })).toBe('วัดหัวงัว ม.3');
+  });
+
+  it('ไม่มีข้อมูลคืนคำเดิม', () => {
+    expect(formatLocationText(null)).toBe('[location]');
+    expect(formatLocationText({})).toBe('[location]');
   });
 });

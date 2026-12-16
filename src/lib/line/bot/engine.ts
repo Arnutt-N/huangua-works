@@ -582,7 +582,9 @@ async function handleMessageEvent(
     messageType,
     textContent: msg.type === 'text' ? msg.text : null,
     mediaUrl: null,
-    mediaMetadata: null,
+    mediaMetadata: msg.type === 'sticker'
+      ? { stickerId: msg.stickerId, packageId: msg.packageId }
+      : null,
     locationData: msg.type === 'location'
       ? { title: msg.title, address: msg.address, latitude: msg.latitude, longitude: msg.longitude }
       : null,
