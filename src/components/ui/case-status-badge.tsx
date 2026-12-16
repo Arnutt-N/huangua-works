@@ -48,7 +48,7 @@ export function CaseStatusBadge({
 }: CaseStatusBadgeProps) {
   const text = label ?? (register === 'citizen' ? STATUS_LABELS_TH_CITIZEN[status] : STATUS_LABELS_TH[status]);
   const frame = truncate
-    ? 'flex w-full min-w-0 max-w-full justify-center'
+    ? 'flex min-w-0 max-w-full justify-start'
     : 'inline-flex whitespace-nowrap';
   return (
     <span

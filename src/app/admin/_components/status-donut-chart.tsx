@@ -195,7 +195,7 @@ export function StatusDonutChart({ items }: StatusDonutChartProps) {
                           (ข้อความล้นมี ClipText tooltip) แถบขั้นต่ำ 2px ให้ค่า > 0 เห็นได้
                           การ์ดแคบกว่า 26rem สลับเป็นสองแถว ป้ายและจำนวนอยู่เหนือ
                           แถบเต็มกว้าง ไม่งั้นรางแถบถูกคอลัมน์ตายตัวบีบจนหายที่จอเล็ก */}
-                      <CaseStatusBadge status={seg.status} truncate className="[grid-area:badge]" />
+                      <CaseStatusBadge status={seg.status} truncate className="[grid-area:badge] justify-self-start" />
 
                       <div className="min-w-0 [grid-area:bar]">
                         <div className="h-2 overflow-hidden rounded-pill bg-ink/10 ring-1 ring-ink/5 ring-inset">
