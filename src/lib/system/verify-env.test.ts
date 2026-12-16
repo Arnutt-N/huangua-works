@@ -138,6 +138,8 @@ describe('validateEnv', () => {
       ...VALID_DEV_ENV,
       AUTH_URL: 'https://huangua.vercel.app',
       SMTP_HOST: 'smtp.resend.com',
+      LINE_CHANNEL_SECRET: 'e'.repeat(32),
+      LINE_CHANNEL_ACCESS_TOKEN: 'f'.repeat(64),
     };
     const resProdValid = validateEnv(envProdValid, true);
     expect(resProdValid.errors).toHaveLength(0);
@@ -154,5 +156,29 @@ describe('validateEnv', () => {
     const env = { ...VALID_DEV_ENV, AUTH_URL: 'https://huangua.go.th/', SMTP_HOST: 'smtp.resend.com' };
     const { errors } = validateEnv(env, true);
     expect(errors.some((e) => e.includes('AUTH_URL') && e.includes('ลงท้ายด้วย /'))).toBe(true);
+  });
+
+  it('LINE vars: production ขาดค่าต้อง error ส่วน dev ไม่ตั้งเลยไม่ error จากคู่นี้', () => {
+    const envProd = {
+      ...VALID_DEV_ENV,
+      AUTH_URL: 'https://huangua.vercel.app',
+      SMTP_HOST: 'smtp.resend.com',
+    };
+    const resProd = validateEnv(envProd, true);
+    expect(resProd.errors.some((e) => e.includes('LINE_CHANNEL_SECRET'))).toBe(true);
+    expect(resProd.errors.some((e) => e.includes('LINE_CHANNEL_ACCESS_TOKEN'))).toBe(true);
+
+    const resDev = validateEnv(VALID_DEV_ENV, false);
+    expect(resDev.errors.some((e) => e.includes('LINE_CHANNEL'))).toBe(false);
+  });
+
+  it('LINE vars สั้นกว่าขั้นต่ำ → error ความยาวทุกสภาพแวดล้อม', () => {
+    const env = {
+      ...VALID_DEV_ENV,
+      LINE_CHANNEL_SECRET: 'short',
+      LINE_CHANNEL_ACCESS_TOKEN: 'short',
+    };
+    const { errors } = validateEnv(env, false);
+    expect(errors.filter((e) => e.includes('สั้นเกิน') && e.includes('LINE_CHANNEL'))).toHaveLength(2);
   });
 });

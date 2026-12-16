@@ -46,6 +46,10 @@ export const optionalGroups: readonly { name: string; keys: readonly string[] }[
   { name: 'S3', keys: ['S3_ACCESS_KEY_ID', 'S3_ENDPOINT', 'S3_SECRET_ACCESS_KEY'] },
 ];
 
+// § ขั้นต่ำของ LINE credentials เป็นเพียงพื้นกันค่าตัดทิ้ง ไม่ใช่การตรวจรูปแบบ token
+const LINE_SECRET_MIN_LEN = 32;
+const LINE_TOKEN_MIN_LEN = 32;
+
 export function isPlaceholder(val: string): boolean {
   const upper = val.toUpperCase();
   return (
@@ -85,6 +89,16 @@ export function validateEnv(
         `[FAIL] ${spec.key} - สั้นเกิน (ต้อง >= ${spec.minLen} ตัวอักษร, ปัจจุบัน ${v.length})`,
       );
     }
+  }
+
+  // § ความยาวของ LINE credentials ตรวจทุกสภาพแวดล้อมเมื่อตั้งค่าไว้ — ค่า production หายเงียบคือต้นเหตุช่อง LINE มืดทั้งช่อง
+  const lineSecret = env.LINE_CHANNEL_SECRET;
+  if (lineSecret && !isPlaceholder(lineSecret) && lineSecret.length < LINE_SECRET_MIN_LEN) {
+    errors.push(`[FAIL] LINE_CHANNEL_SECRET - สั้นเกิน (ต้อง >= ${LINE_SECRET_MIN_LEN} ตัวอักษร, ปัจจุบัน ${lineSecret.length})`);
+  }
+  const lineToken = env.LINE_CHANNEL_ACCESS_TOKEN;
+  if (lineToken && !isPlaceholder(lineToken) && lineToken.length < LINE_TOKEN_MIN_LEN) {
+    errors.push(`[FAIL] LINE_CHANNEL_ACCESS_TOKEN - สั้นเกิน (ต้อง >= ${LINE_TOKEN_MIN_LEN} ตัวอักษร, ปัจจุบัน ${lineToken.length})`);
   }
 
   // § สอง key นี้ต้องไม่ซ้ำกัน — ถ้าเท่ากัน hash ของ CID กับ LINE id กลายเป็น domain เดียว
@@ -145,6 +159,13 @@ export function validateEnv(
       } catch {
         errors.push(`[FAIL] AUTH_URL - URL ไม่ถูกต้อง (parse ไม่ผ่าน): ${u}`);
       }
+    }
+
+    if (!lineSecret || isPlaceholder(lineSecret)) {
+      errors.push('[FAIL] LINE_CHANNEL_SECRET - production ต้องระบุค่า');
+    }
+    if (!lineToken || isPlaceholder(lineToken)) {
+      errors.push('[FAIL] LINE_CHANNEL_ACCESS_TOKEN - production ต้องระบุค่า');
     }
 
     // แจ้งเตือนเรื่อง SMTP แบบ non-blocking warning (ไม่บล็อก build)
