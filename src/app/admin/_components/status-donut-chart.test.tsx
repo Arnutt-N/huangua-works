@@ -93,7 +93,9 @@ describe('StatusDonutChart', () => {
 
     const badge = screen.getByText('รออนุมัติงบประมาณ');
     expect(badge.className).toContain('truncate');
-    expect(badge.parentElement?.className).toContain('w-full');
+    expect(badge.parentElement?.className).toContain('justify-self-start');
+    expect(badge.parentElement?.className).not.toContain('justify-center');
+    expect(badge.parentElement?.classList.contains('w-full')).toBe(false);
   });
 
   it('สีแถบสัดส่วนตรงกับสีชิ้นโดนัทของสถานะเดียวกันทุกสถานะ', () => {
