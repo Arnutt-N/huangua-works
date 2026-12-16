@@ -17,6 +17,13 @@ import {
   uploadLineRichMenuImage,
   setDefaultLineRichMenu,
 } from './client';
+import { LineCircuitOpenError } from './circuit-breaker';
+
+const LINE_UNAVAILABLE_MSG = 'LINE ไม่พร้อมชั่วคราว กรุณาลองใหม่อีกครั้ง';
+
+function isLineUnavailable(err: unknown): boolean {
+  return err instanceof LineCircuitOpenError;
+}
 
 // § LINE แก้ layout เมนูไม่ได้ + รูปอัปได้ครั้งเดียวต่อ id — เทียบเฉพาะฟิลด์ที่ LINE
 // เก็บจริง (key เฉพาะ local อย่าง `selected` ไม่นับ) เพี้ยน = สร้างใหม่แทน patch
@@ -321,7 +328,7 @@ function formatInvalidUriSyncError(badUri: string): string {
 
 export async function syncRichMenu(
   id: string,
-): Promise<{ ok: boolean; error?: string; recreated?: boolean }> {
+): Promise<{ ok: boolean; error?: string; recreated?: boolean; code?: 'line_unavailable' }> {
   const db = await getDb();
   const [menu] = await db.select().from(richMenus).where(eq(richMenus.id, id)).limit(1);
   if (!menu) return { ok: false, error: 'ไม่พบ rich menu' };
@@ -405,11 +412,12 @@ export async function syncRichMenu(
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown';
     await db.update(richMenus).set({ syncStatus: 'error', lastSyncError: msg.slice(0, 500), updatedAt: new Date() }).where(eq(richMenus.id, id));
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     return { ok: false, error: msg };
   }
 }
 
-export async function uploadMenuImage(id: string, imageBuffer: Buffer, imageUrl?: string): Promise<{ ok: boolean; error?: string }> {
+export async function uploadMenuImage(id: string, imageBuffer: Buffer, imageUrl?: string): Promise<{ ok: boolean; error?: string; code?: 'line_unavailable' }> {
   const db = await getDb();
   const [menu] = await db.select({ lineRichMenuId: richMenus.lineRichMenuId }).from(richMenus).where(eq(richMenus.id, id)).limit(1);
   if (!menu?.lineRichMenuId) return { ok: false, error: 'ต้อง sync ก่อนอัปโหลดรูป' };
@@ -423,6 +431,7 @@ export async function uploadMenuImage(id: string, imageBuffer: Buffer, imageUrl?
       .where(eq(richMenus.id, id));
     return { ok: true };
   } catch (err) {
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     return { ok: false, error: err instanceof Error ? err.message : 'upload failed' };
   }
 }
@@ -435,7 +444,7 @@ export function formatPublishRichMenuError(err: unknown): string {
   return raw;
 }
 
-export async function publishRichMenu(id: string): Promise<{ ok: boolean; error?: string }> {
+export async function publishRichMenu(id: string): Promise<{ ok: boolean; error?: string; code?: 'line_unavailable' }> {
   const db = await getDb();
   const [menu] = await db.select({ lineRichMenuId: richMenus.lineRichMenuId }).from(richMenus).where(eq(richMenus.id, id)).limit(1);
   if (!menu?.lineRichMenuId) return { ok: false, error: 'ต้อง sync ก่อน publish' };
@@ -443,6 +452,7 @@ export async function publishRichMenu(id: string): Promise<{ ok: boolean; error?
   try {
     await setDefaultLineRichMenu(menu.lineRichMenuId);
   } catch (err) {
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     return { ok: false, error: formatPublishRichMenuError(err) };
   }
 
@@ -471,7 +481,7 @@ async function resolveAliasTarget(
 export async function createMenuAlias(
   aliasId: string,
   menuId: string,
-): Promise<{ ok: boolean; error?: string; code?: 'duplicate' }> {
+): Promise<{ ok: boolean; error?: string; code?: 'duplicate' | 'line_unavailable' }> {
   if (!isValidAliasId(aliasId)) return { ok: false, error: 'ชื่อ alias ใช้ได้แค่ a-z A-Z 0-9 _ - ยาวไม่เกิน 50' };
   const db = await getDb();
   // § เช็ค local ก่อนยิง LINE — ซ้ำตอบ 409 สะอาด ไม่สร้าง orphan (interrogate A-5)
@@ -486,6 +496,7 @@ export async function createMenuAlias(
   try {
     await createAliasOnLine(aliasId, target.lineRichMenuId);
   } catch (err) {
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     // § ชน 4xx (มีอยู่บน LINE แล้ว เช่น crash ค้าง) → อ่านกลับ: เป้าตรงเขียนแถวคืน
     // (reconcile) เป้าอื่นคือของคนอื่นแตะไม่ได้ (round-2 verdict Act On 7)
     const remote = await getAliasOnLine(aliasId).catch(() => null);
@@ -516,7 +527,7 @@ export async function createMenuAlias(
 export async function repointMenuAlias(
   aliasId: string,
   menuId: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; code?: 'line_unavailable' }> {
   const db = await getDb();
   const [row] = await db
     .select({ id: richMenuAliases.id })
@@ -529,6 +540,7 @@ export async function repointMenuAlias(
   try {
     await updateAliasOnLine(aliasId, target.lineRichMenuId);
   } catch (err) {
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     return { ok: false, error: err instanceof Error ? err.message : 'repoint alias failed' };
   }
   try {
@@ -545,7 +557,7 @@ export async function repointMenuAlias(
 
 export async function deleteMenuAlias(
   aliasId: string,
-): Promise<{ ok: boolean; error?: string; code?: 'not_found' }> {
+): Promise<{ ok: boolean; error?: string; code?: 'not_found' | 'line_unavailable' }> {
   const db = await getDb();
   // § เช็คแถว local ก่อน — ไม่มีคือ 404 ไม่ audit ผี (interrogate A-6)
   const [row] = await db
@@ -558,6 +570,7 @@ export async function deleteMenuAlias(
   try {
     await deleteAliasOnLine(aliasId);
   } catch (err) {
+    if (isLineUnavailable(err)) return { ok: false, error: LINE_UNAVAILABLE_MSG, code: 'line_unavailable' };
     return { ok: false, error: err instanceof Error ? err.message : 'delete alias failed' };
   }
   try {

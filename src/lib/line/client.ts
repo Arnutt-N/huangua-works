@@ -1,5 +1,5 @@
 import type { LineOutgoingMessage, LineProfile } from './types';
-import { withLineCircuit } from './circuit-breaker';
+import { LineCircuitOpenError, withLineCircuit } from './circuit-breaker';
 
 export const LINE_API_BASE = 'https://api.line.me/v2/bot';
 export const LINE_DATA_BASE = 'https://api-data.line.me/v2/bot';
@@ -130,6 +130,9 @@ export async function getMessageContent(
 // § F-003: reply/push ต้องมีเพดานเวลา — ไม่ปล่อยให้ HTTP request ค้างครอง drain budget ทั้งก้อน
 const REPLY_TIMEOUT_MS = 10_000;
 
+// § อัปโหลดรูปผ่าน network ช้าได้ — timeout ต้องยาวกว่า request ทั่วไปจึงไม่ abort งานปกติ
+const UPLOAD_TIMEOUT_MS = 30_000;
+
 export async function replyMessage(replyToken: string, messages: LineOutgoingMessage[], timeoutMs: number = REPLY_TIMEOUT_MS): Promise<void> {
   await postLine('/message/reply', { replyToken, messages }, { timeoutMs });
 }
@@ -148,12 +151,19 @@ export async function sendTypingIndicator(chatId: string, loadingSeconds = 10): 
 }
 
 export async function getProfile(userId: string): Promise<LineProfile | null> {
-  const res = await fetch(`${LINE_API_BASE}/profile/${userId}`, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!res.ok) return null;
-  return res.json();
+  try {
+    return await withLineCircuit('/profile/get', async () => {
+      const res = await fetch(`${LINE_API_BASE}/profile/${encodeURIComponent(userId)}`, {
+        headers: getHeaders(),
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) return null;
+      return res.json();
+    });
+  } catch (err) {
+    if (err instanceof LineCircuitOpenError) return null;
+    throw err;
+  }
 }
 
 // § timeout เฉพาะ broadcast/multicast — ถ้า connection ตัดหลัง LINE รับแล้ว retry ด้วย key เดิมต้องไม่ซ้ำ
@@ -173,32 +183,37 @@ export interface FollowerIdsResponse {
 }
 
 export async function getFollowerIds(limit = 1000, start?: string): Promise<FollowerIdsResponse> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (start) params.set('start', start);
+  return withLineCircuit('/followers/ids', async () => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (start) params.set('start', start);
 
-  const res = await fetch(`${LINE_API_BASE}/followers/ids?${params}`, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+    const res = await fetch(`${LINE_API_BASE}/followers/ids?${params}`, {
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError('/followers/ids', res.status, detail.slice(0, 500));
+    }
+    return res.json();
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError('/followers/ids', res.status, detail.slice(0, 500));
-  }
-  return res.json();
 }
 
 export async function createLineRichMenu(config: unknown): Promise<string> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu`, {
-    method: 'POST',
-    headers: getHeaders(),
-    body: JSON.stringify(config),
+  return withLineCircuit('/richmenu/create', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(config),
+      signal: AbortSignal.timeout(REPLY_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError('/richmenu', res.status, detail.slice(0, 500));
+    }
+    const data = await res.json();
+    return data.richMenuId;
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError('/richmenu', res.status, detail.slice(0, 500));
-  }
-  const data = await res.json();
-  return data.richMenuId;
 }
 
 /**
@@ -213,25 +228,28 @@ function sniffImageContentType(buf: Uint8Array): 'image/png' | 'image/jpeg' {
 }
 
 export async function uploadLineRichMenuImage(richMenuId: string, imageBuffer: Buffer): Promise<void> {
-  const res = await fetch(`${LINE_DATA_BASE}/richmenu/${richMenuId}/content`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': sniffImageContentType(imageBuffer),
-      Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}`,
-    },
-    body: new Uint8Array(imageBuffer),
+  return withLineCircuit('/richmenu/content/upload', async () => {
+    const res = await fetch(`${LINE_DATA_BASE}/richmenu/${encodeURIComponent(richMenuId)}/content`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': sniffImageContentType(imageBuffer),
+        Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}`,
+      },
+      body: new Uint8Array(imageBuffer),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/${richMenuId}/content`, res.status, detail.slice(0, 500));
+    }
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/${richMenuId}/content`, res.status, detail.slice(0, 500));
-  }
 }
 
 export async function getLineRichMenuImage(
   richMenuId: string,
 ): Promise<{ bytes: Uint8Array; contentType: string }> {
   return withLineCircuit('/richmenu/content/get', async () => {
-    const res = await fetch(`${LINE_DATA_BASE}/richmenu/${richMenuId}/content`, {
+    const res = await fetch(`${LINE_DATA_BASE}/richmenu/${encodeURIComponent(richMenuId)}/content`, {
       headers: { Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}` },
       signal: AbortSignal.timeout(10_000),
     });
@@ -245,31 +263,35 @@ export async function getLineRichMenuImage(
 }
 
 export async function getLineRichMenu(richMenuId: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu/${richMenuId}`, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/get', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/${encodeURIComponent(richMenuId)}`, {
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // § id เก่าที่โดนลบบน LINE = stale — คืน null ให้ caller สร้างใหม่แทนค้าง
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
+    }
+    return res.json();
   });
-  // § id เก่าที่โดนลบบน LINE = stale — คืน null ให้ caller สร้างใหม่แทนค้าง
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
-  }
-  return res.json();
 }
 
 export async function deleteLineRichMenu(richMenuId: string): Promise<void> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu/${richMenuId}`, {
-    method: 'DELETE',
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/delete', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/${encodeURIComponent(richMenuId)}`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // § ลบซ้ำ/โดนลบไปแล้ว = สำเร็จแบบ idempotent ไม่ต้อง throw
+    if (res.status === 404) return;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
+    }
   });
-  // § ลบซ้ำ/โดนลบไปแล้ว = สำเร็จแบบ idempotent ไม่ต้อง throw
-  if (res.status === 404) return;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
-  }
 }
 
 // § LINE ไม่ส่ง impression/clicks กลับมาเมื่อผู้ใช้ไม่ถึง 20 คน — caller
@@ -280,29 +302,31 @@ async function getRichMenuInsight(
   from: string,
   to: string,
 ): Promise<Record<string, unknown>> {
-  const url = `${LINE_API_BASE}/insight/richmenu/${encodeURIComponent(richMenuId)}/${kind}?from=${from}&to=${to}`;
-  const res = await fetch(url, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(15_000),
+  return withLineCircuit('/insight/richmenu', async () => {
+    const url = `${LINE_API_BASE}/insight/richmenu/${encodeURIComponent(richMenuId)}/${kind}?from=${from}&to=${to}`;
+    const res = await fetch(url, {
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    // § เมนูที่เพิ่งสร้าง/ซิงก์ใหม่ หรือยังไม่มีข้อมูลสะสมในถัง Insight ของ LINE จะได้ 404 —
+    // คืนโครงสร้างว่างพร้อม privacy_restricted: true เพื่อให้หน้าสถิติแสดงคำเตือนข้อมูลไม่เพียงพอแทนป้าย error 502
+    if (res.status === 404) {
+      return {
+        rich_menu_id: richMenuId,
+        metrics_from: null,
+        metrics_to: null,
+        impression: null,
+        clicks: null,
+        privacy_restricted: true,
+      };
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/insight/richmenu/${kind}`, res.status, detail.slice(0, 500));
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    return { ...data, privacy_restricted: !('impression' in data) };
   });
-  // § เมนูที่เพิ่งสร้าง/ซิงก์ใหม่ หรือยังไม่มีข้อมูลสะสมในถัง Insight ของ LINE จะได้ 404 —
-  // คืนโครงสร้างว่างพร้อม privacy_restricted: true เพื่อให้หน้าสถิติแสดงคำเตือนข้อมูลไม่เพียงพอแทนป้าย error 502
-  if (res.status === 404) {
-    return {
-      rich_menu_id: richMenuId,
-      metrics_from: null,
-      metrics_to: null,
-      impression: null,
-      clicks: null,
-      privacy_restricted: true,
-    };
-  }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/insight/richmenu/${kind}`, res.status, detail.slice(0, 500));
-  }
-  const data = (await res.json()) as Record<string, unknown>;
-  return { ...data, privacy_restricted: !('impression' in data) };
 }
 
 export function getRichMenuInsightSummary(
@@ -322,97 +346,112 @@ export function getRichMenuInsightDaily(
 }
 
 export async function getDefaultLineRichMenu(): Promise<string | null> {
-  const res = await fetch(`${LINE_API_BASE}/user/all/richmenu`, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/default/get', async () => {
+    const res = await fetch(`${LINE_API_BASE}/user/all/richmenu`, {
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // § ไม่มี default = 404 — ไม่ใช่ error
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError('/user/all/richmenu', res.status, detail.slice(0, 500));
+    }
+    const data = await res.json();
+    return typeof data?.richMenuId === 'string' ? data.richMenuId : null;
   });
-  // § ไม่มี default = 404 — ไม่ใช่ error
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError('/user/all/richmenu', res.status, detail.slice(0, 500));
-  }
-  const data = await res.json();
-  return typeof data?.richMenuId === 'string' ? data.richMenuId : null;
 }
 
 export async function cancelDefaultLineRichMenu(): Promise<void> {
-  const res = await fetch(`${LINE_API_BASE}/user/all/richmenu`, {
-    method: 'DELETE',
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/default/cancel', async () => {
+    const res = await fetch(`${LINE_API_BASE}/user/all/richmenu`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError('/user/all/richmenu', res.status, detail.slice(0, 500));
+    }
   });
-  if (res.status === 404) return;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError('/user/all/richmenu', res.status, detail.slice(0, 500));
-  }
 }
 
 export async function createAliasOnLine(aliasId: string, lineRichMenuId: string): Promise<void> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu/alias`, {
-    method: 'POST',
-    headers: getHeaders(),
-    body: JSON.stringify({ richMenuAliasId: aliasId, richMenuId: lineRichMenuId }),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/alias/create', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/alias`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ richMenuAliasId: aliasId, richMenuId: lineRichMenuId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError('/richmenu/alias', res.status, detail.slice(0, 500));
+    }
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError('/richmenu/alias', res.status, detail.slice(0, 500));
-  }
 }
 
 export async function getAliasOnLine(aliasId: string): Promise<{ richMenuId: string } | null> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/alias/get', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
+    }
+    const data = await res.json();
+    return typeof data?.richMenuId === 'string' ? { richMenuId: data.richMenuId } : null;
   });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
-  }
-  const data = await res.json();
-  return typeof data?.richMenuId === 'string' ? { richMenuId: data.richMenuId } : null;
 }
 
 export async function updateAliasOnLine(aliasId: string, lineRichMenuId: string): Promise<void> {
   // § POST สร้างใหม่อย่างเดียว (มีแล้วได้ 4xx) ย้ายเป้าต้อง PUT — ชื่อ alias เปลี่ยนไม่ได้
-  const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
-    method: 'PUT',
-    headers: getHeaders(),
-    body: JSON.stringify({ richMenuId: lineRichMenuId }),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/alias/update', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({ richMenuId: lineRichMenuId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
+    }
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
-  }
 }
 
 export async function deleteAliasOnLine(aliasId: string): Promise<void> {
-  const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
-    method: 'DELETE',
-    headers: getHeaders(),
-    signal: AbortSignal.timeout(10_000),
+  return withLineCircuit('/richmenu/alias/delete', async () => {
+    const res = await fetch(`${LINE_API_BASE}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // § ลบซ้ำ = สำเร็จแบบ idempotent
+    if (res.status === 404) return;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
+    }
   });
-  // § ลบซ้ำ = สำเร็จแบบ idempotent
-  if (res.status === 404) return;
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/richmenu/alias/${aliasId}`, res.status, detail.slice(0, 500));
-  }
 }
 
 export async function setDefaultLineRichMenu(richMenuId: string): Promise<void> {
-  const res = await fetch(`${LINE_API_BASE}/user/all/richmenu/${richMenuId}`, {
-    method: 'POST',
-    headers: getHeaders(),
+  return withLineCircuit('/user/all/richmenu/default', async () => {
+    const res = await fetch(`${LINE_API_BASE}/user/all/richmenu/${encodeURIComponent(richMenuId)}`, {
+      method: 'POST',
+      headers: getHeaders(),
+      signal: AbortSignal.timeout(REPLY_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new LineApiError(`/user/all/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
+    }
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new LineApiError(`/user/all/richmenu/${richMenuId}`, res.status, detail.slice(0, 500));
-  }
 }
 
 /** ผูกริชเมนูให้ผู้ใช้รายคน — error เป็น LineApiError (caller แปลงเป็นข้อความไทยเอง) */

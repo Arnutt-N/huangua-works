@@ -26,7 +26,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ alia
   if (!moved.ok) {
     return NextResponse.json(
       { error: moved.error },
-      { status: moved.error === 'ไม่พบ alias นี้ในระบบ' ? 404 : 422 },
+      { status: moved.code === 'line_unavailable' ? 502 : moved.error === 'ไม่พบ alias นี้ในระบบ' ? 404 : 422 },
     );
   }
 
@@ -54,7 +54,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   if (!removed.ok) {
     return NextResponse.json(
       { error: removed.error },
-      { status: removed.code === 'not_found' ? 404 : 422 },
+      { status: removed.code === 'line_unavailable' ? 502 : removed.code === 'not_found' ? 404 : 422 },
     );
   }
 

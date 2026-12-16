@@ -135,3 +135,59 @@ describe('LineApiError · Retry-After เฉพาะ 429', () => {
     expect((error as LineApiError).retryAfterMs).toBeUndefined();
   });
 });
+
+describe('LINE client · circuit/timeout/encode ของ richmenu และ profile', () => {
+  it('createLineRichMenu ผ่าน circuit key /richmenu/create และคืน richMenuId', async () => {
+    circuitMock.mockClear();
+    mockFetch(() => ({ ...lineResponse(200), json: async () => ({ richMenuId: 'rich-1' }) }) as Response);
+    const { createLineRichMenu } = await import('./client');
+    await expect(createLineRichMenu({})).resolves.toBe('rich-1');
+    expect(circuitMock).toHaveBeenCalledWith('/richmenu/create', expect.any(Function));
+  });
+
+  it('circuit เปิดอยู่ → getProfile คืน null โดยไม่ยิง fetch', async () => {
+    const { LineCircuitOpenError } = await import('./circuit-breaker');
+    circuitMock.mockRejectedValueOnce(new LineCircuitOpenError('/profile/get'));
+    const fetchMock = mockFetch(() => lineResponse(500));
+    const { getProfile } = await import('./client');
+    await expect(getProfile('U123')).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('getProfile encode userId ใน URL', async () => {
+    const fetchMock = mockFetch(() => ({ ...lineResponse(200), json: async () => ({ displayName: 'x' }) }) as Response);
+    const { getProfile } = await import('./client');
+    await getProfile('U a/b');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/profile/U%20a%2Fb');
+  });
+
+  it('getLineRichMenu encode richMenuId ใน URL', async () => {
+    const fetchMock = mockFetch(() => lineResponse(404));
+    const { getLineRichMenu } = await import('./client');
+    await expect(getLineRichMenu('id x')).resolves.toBeNull();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/richmenu/id%20x');
+  });
+
+  it('uploadLineRichMenuImage ส่ง AbortSignal ให้ fetch — abort แล้ว promise reject (timeout กันค้าง)', async () => {
+    // § fake timer ไม่ขับ AbortSignal.timeout ของ Node — แทนที่ด้วย controller ที่คุมเองเพื่อพิสูจน์สาย signal
+    const controller = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    try {
+      const fetchMock = vi.fn((_input: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { uploadLineRichMenuImage } = await import('./client');
+      const pending = uploadLineRichMenuImage('rich-1', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const assertion = expect(pending).rejects.toThrow();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+      controller.abort();
+      await assertion;
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+});

@@ -17,6 +17,9 @@ export async function POST(
   const result = await syncRichMenu(id);
 
   if (!result.ok) {
+    if (result.code === 'line_unavailable') {
+      return NextResponse.json({ error: result.error }, { status: 502 });
+    }
     return NextResponse.json({ error: result.error }, { status: 422 });
   }
 
