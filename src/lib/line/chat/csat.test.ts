@@ -10,6 +10,21 @@ import {
   sendCsatSurvey,
 } from './csat';
 
+vi.mock('@/lib/db', () => ({
+  getDb: vi.fn(async () => ({
+    insert: () => ({
+      values: () => ({
+        returning: async () => [{ id: 'csat-row-1', createdAt: new Date() }],
+      }),
+    }),
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+  })),
+}));
+
+vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
+
+import { broadcast } from '../sse/broadcaster';
+
 describe('parseCsatPostback', () => {
   it('รูปแบบถูก → score', () => {
     expect(parseCsatPostback('csat|5')).toEqual({ score: 5 });
@@ -76,6 +91,17 @@ describe('sendCsatSurvey', () => {
       throw new Error('LINE down');
     };
     await expect(sendCsatSurvey('conv-x', 'U123', { push } as never)).resolves.toBeUndefined();
+  });
+
+  it('push สำเร็จ → broadcast คำตอบบอทหลังบันทึก', async () => {
+    vi.mocked(broadcast).mockClear();
+    const push = async () => {};
+    await sendCsatSurvey('conv-x', 'U123', { push } as never);
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'new_message',
+      conversationId: 'conv-x',
+      payload: expect.objectContaining({ id: 'csat-row-1', sender: 'bot', messageType: 'flex' }),
+    }));
   });
 });
 

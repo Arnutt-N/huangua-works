@@ -177,11 +177,11 @@ export async function attachInboundMedia(
  * บันทึกคำตอบของบอท — คงพฤติกรรมเดิมของ engine: ไม่อัปเดต last message และไม่ broadcast
  * เก็บ type ตรงกับข้อความที่ส่ง (ไม่ยุบเป็น flex) พร้อม payload เต็มใน metadata ให้ย้อนดูได้
  */
-export async function recordBotReplies(conversationId: string, replies: LineOutgoingMessage[]): Promise<void> {
-  if (replies.length === 0) return;
+export async function recordBotReplies(conversationId: string, replies: LineOutgoingMessage[]): Promise<{ id: string; createdAt: Date; reply: LineOutgoingMessage }[]> {
+  if (replies.length === 0) return [];
   const db = await getDb();
 
-  await db.insert(chatMessages).values(
+  const inserted = await db.insert(chatMessages).values(
     replies.map((reply) => ({
       id: generateId(),
       conversationId,
@@ -191,7 +191,8 @@ export async function recordBotReplies(conversationId: string, replies: LineOutg
       flexPayload: reply.type === 'flex' ? reply.contents : null,
       metadata: reply.type === 'text' || reply.type === 'flex' ? null : { reply },
     })),
-  );
+  ).returning({ id: chatMessages.id, createdAt: chatMessages.createdAt });
+  return inserted.map((row, i) => ({ id: row.id, createdAt: row.createdAt, reply: replies[i]! }));
 }
 
 export interface AdminReplyInput {

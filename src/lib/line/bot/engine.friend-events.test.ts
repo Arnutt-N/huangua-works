@@ -21,7 +21,7 @@ const cannedRow = {
 
 const mockDb = {
   select: vi.fn(() => ({ from: () => ({ where: () => ({ limit: () => [cannedRow] }) }) })),
-  insert: vi.fn(() => ({ values: vi.fn(() => ({})) })),
+  insert: vi.fn(() => ({ values: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'm1', createdAt: new Date() }]), onConflictDoNothing: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'm1' }]) })) })) })),
   update: vi.fn(() => ({ set: () => ({ where: () => ({}) }) })),
 };
 
