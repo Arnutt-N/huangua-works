@@ -174,7 +174,7 @@ export default async function PmqaReportPage({ searchParams }: PageProps) {
                   key={status}
                   className="flex min-w-0 flex-col items-center rounded-lg border border-border bg-surface-raised p-3 text-center print:break-inside-avoid print:border-border print:bg-white print:p-2.5 print:text-black"
                 >
-                  <CaseStatusBadge status={status} truncate className="text-xs" />
+                  <CaseStatusBadge status={status} truncate className="text-xs w-fit" />
                   <span className="mt-2 text-xl font-bold tabular-nums text-ink print:text-black">
                     {count.toLocaleString('th-TH')}
                   </span>
