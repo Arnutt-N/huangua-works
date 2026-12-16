@@ -27,6 +27,8 @@ export async function POST(
   );
 
   switch (result.kind) {
+    case 'not_claimable':
+      return NextResponse.json({ error: 'ห้องนี้ไม่ได้อยู่ในความดูแลของคุณ' }, { status: 409 });
     case 'not_found':
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
     case 'push_failed':
@@ -40,8 +42,9 @@ export async function POST(
     case 'sent':
       return NextResponse.json({ ok: true, messageId: result.messageId, pushStatus: result.pushStatus });
     case 'pending':
-      // § ไม่ควรถึง — pending เป็น state ภายใน sendAdminReply เท่านั้น (insert แล้ว push ต่อทันที)
-      // ถ้าหลุดมาถึงนี่คือบั๊ก: ข้อความค้าง sending โดยไม่มี push ตาม
-      return NextResponse.json({ error: 'internal' }, { status: 500 });
+    case 'stale_sending':
+    case 'sending_fresh':
+      // § pending ที่มาถึง route คือแถว sending สดที่คำขออื่นกำลัง push อยู่ — ให้ client รอสักครู่แล้ว retry ด้วย tempId เดิม
+      return NextResponse.json({ error: 'ข้อความกำลังส่งอยู่ รอสักครู่แล้วลองส่งใหม่' }, { status: 409 });
   }
 }

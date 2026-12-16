@@ -26,8 +26,12 @@ export async function POST(
   if (row.status === 'sent' || row.status === 'sending') {
     return NextResponse.json({ error: 'ส่งแล้วหรือกำลังส่ง' }, { status: 409 });
   }
+  if (row.status === 'cancelled' || row.status === 'failed') {
+    return NextResponse.json({ error: 'รายการนี้ถูกยกเลิกหรือส่งไม่สำเร็จแล้ว ส่งซ้ำไม่ได้' }, { status: 409 });
+  }
 
-  await db.update(chatBroadcasts).set({ status: 'scheduled', scheduledAt: new Date(), updatedAt: new Date() }).where(eq(chatBroadcasts.id, id));
+  // § ไม่ stamp scheduledAt ใน route — sendBroadcast claim ด้วย leaseOwner เอง (scheduled→sending หรือ draft→sending)
+  // ผู้แพ้ race ได้ skipped-not-claimable และถูกแปลงเป็น 409 ด้านล่าง ผู้ชนะเดียวเท่านั้นที่ส่งจริง
   const outcome = await sendBroadcast(id);
 
   await logAudit({

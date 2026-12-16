@@ -129,6 +129,51 @@ describe('POST /api/line/admin/conversations/[id]/messages', () => {
     expect(await messagesByTempId(tempId)).toHaveLength(1);
   });
 
+  test('ห้องที่มอบหมายให้ผู้อื่น → 409 และไม่ยิง LINE', async () => {
+    const otherId = generateId();
+    const ownerId = generateId();
+    const prevUser = mocks.currentUserId;
+    const db = await getDb();
+    const p = pseudonymizeLineId(`it-line-409-${otherId}`);
+    await db.insert(lineUsers).values({
+      id: generateId(),
+      lineUserIdHash: p.hash,
+      lineUserIdEnc: p.enc,
+      lineUserIdHashV: p.v,
+    });
+    await db.insert(chatConversations).values({
+      id: otherId,
+      lineUserIdHash: p.hash,
+      mode: 'human_active',
+      assignedAdminId: ownerId,
+    });
+    mocks.currentUserId = generateId();
+    try {
+      const res = await POST(postRequest(otherId, { text: 'สวัสดี', clientTempId: `tmp-${generateId()}` }), params(otherId));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: 'ห้องนี้ไม่ได้อยู่ในความดูแลของคุณ' });
+      expect(pushBodies()).toHaveLength(0);
+    } finally {
+      mocks.currentUserId = prevUser;
+      await db.delete(chatConversations).where(eq(chatConversations.id, otherId));
+      await db.delete(lineUsers).where(eq(lineUsers.lineUserIdHash, p.hash));
+    }
+  });
+
+  test('แถว sending สด tempId เดิม → 409 ไม่ push ซ้ำ', async () => {
+    const tempId = `tmp-${generateId()}`;
+    const db = await getDb();
+    await db.insert(chatMessages).values({
+      id: generateId(), conversationId, sender: 'admin', messageType: 'text',
+      textContent: 'ค้างสด', adminUserId: mocks.currentUserId, clientTempId: tempId,
+      metadata: { pushStatus: 'sending' }, createdAt: new Date(Date.now() - 10_000),
+    });
+    const res = await POST(postRequest(conversationId, { text: 'ค้างสด', clientTempId: tempId }), params(conversationId));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'ข้อความกำลังส่งอยู่ รอสักครู่แล้วลองส่งใหม่' });
+    expect(pushBodies()).toHaveLength(0);
+  });
+
   test('LINE ตอบ 500 → 502 pushStatus=failed ไม่ broadcast; retry tempId เดิมสำเร็จ → 200 duplicate', async () => {
     const tempId = `tmp-${generateId()}`;
     fetchMock.mockImplementationOnce(async () => new Response('boom', { status: 500 }));
