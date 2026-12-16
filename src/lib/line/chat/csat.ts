@@ -6,6 +6,7 @@ import { resolveRawLineId } from '../identity';
 import { generateId } from '@/lib/id';
 import type { LineOutgoingMessage } from '../types';
 import { recordBotReplies } from '../conversation/message-service';
+import { broadcast } from '../sse/broadcaster';
 import type { LineTransport } from '../conversation/transport';
 
 export type CsatRecordResult =
@@ -69,7 +70,25 @@ export async function sendCsatSurvey(
   } catch {
     return;
   }
-  await recordBotReplies(conversationId, [survey]);
+  const persisted = await recordBotReplies(conversationId, [survey]);
+  for (const p of persisted) {
+    broadcast({
+      type: 'new_message',
+      conversationId,
+      payload: {
+        id: p.id,
+        conversationId,
+        sender: 'bot',
+        messageType: p.reply.type,
+        textContent: p.reply.type === 'text' ? p.reply.text : null,
+        hasMedia: false,
+        metadata: p.reply.type === 'text' || p.reply.type === 'flex' ? null : { reply: p.reply },
+        flexPayload: p.reply.type === 'flex' ? p.reply.contents : null,
+        locationData: null,
+        createdAt: p.createdAt.toISOString(),
+      },
+    });
+  }
 }
 
 /**

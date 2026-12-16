@@ -11,11 +11,12 @@ const state = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => {
   const db = {
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ id: 'conversation', mode: 'bot_active' }] }) }) }),
-    insert: () => ({ values: async () => undefined }),
+    insert: () => ({ values: () => ({ returning: async () => [{ id: 'server-1', createdAt: new Date() }] }) }),
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
   };
   return { getDb: async () => db };
 });
+vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
 vi.mock('../identity', () => ({
   lookupHash: () => 'hash',
   findLineUserByRaw: async () => ({ id: 'user', displayName: 'name' }),
@@ -52,6 +53,8 @@ vi.mock('../webhook-events', async (importOriginal) => {
   };
 });
 
+import { broadcast } from '../sse/broadcaster';
+
 const { processWebhookEvents } = await import('./engine');
 
 beforeEach(() => {
@@ -76,4 +79,15 @@ it('มีคำตอบหลัง commit แต่ไม่มี reply toke
 
   expect(result).toMatchObject({ done: 0, expired: 1, retried: 0 });
   expect(state.reply).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
+it('คำตอบบอท broadcast หลังส่งสำเร็จพร้อม id จากแถวที่บันทึก', async () => {
+  const result = await processWebhookEvents(1, { reply: state.reply } as never);
+  expect(result.done).toBe(1);
+  expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'new_message',
+    conversationId: 'conversation',
+    payload: expect.objectContaining({ id: 'server-1', sender: 'bot' }),
+  }));
 });

@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb, type DbOrTx } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
-import { lineUsers, chatConversations, chatMessages, lineWebhookEvents, chatCsatResponses } from '@/lib/db/schema';
+import { lineUsers, chatConversations, chatMessages, lineWebhookEvents } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import type { LineWebhookEvent, LineMessageEvent, LineFollowEvent, LinePostbackEvent, LineOutgoingMessage, LineProfile } from '../types';
 import type { ConversationMode } from '../chat-modes';
@@ -46,13 +46,28 @@ import {
   type InboundMessageType,
   type LineTransport,
 } from '../conversation';
+import { broadcast } from '../sse/broadcaster';
 
 type Db = Awaited<ReturnType<typeof getDb>>;
 
 /** bot reply writer ใช้ db ที่รับมา — helpers ทุกตัวใน effects ต้องอยู่ใน transaction เดียวกัน */
-async function persistBotReplies(db: DbOrTx, conversationId: string, replies: LineOutgoingMessage[]) {
-  if (replies.length === 0) return;
-  await db.insert(chatMessages).values(
+interface PersistedBotReply {
+  id: string;
+  createdAt: Date;
+  reply: LineOutgoingMessage;
+}
+
+interface BotTurnResult {
+  replies: LineOutgoingMessage[];
+  persisted: PersistedBotReply[];
+  conversationId: string;
+}
+
+const emptyTurn = (conversationId: string): BotTurnResult => ({ replies: [], persisted: [], conversationId });
+
+async function persistBotReplies(db: DbOrTx, conversationId: string, replies: LineOutgoingMessage[]): Promise<PersistedBotReply[]> {
+  if (replies.length === 0) return [];
+  const inserted = await db.insert(chatMessages).values(
     replies.map((reply) => ({
       id: generateId(),
       conversationId,
@@ -62,13 +77,14 @@ async function persistBotReplies(db: DbOrTx, conversationId: string, replies: Li
       flexPayload: reply.type === 'flex' ? reply.contents : null,
       metadata: reply.type === 'text' || reply.type === 'flex' ? null : { reply },
     })),
-  );
+  ).returning({ id: chatMessages.id, createdAt: chatMessages.createdAt });
+  return inserted.map((row, i) => ({ id: row.id, createdAt: row.createdAt, reply: replies[i]! }));
 }
 
 /** § compatibility path — process ตรง (route ใช้ enqueue + processWebhookEvents แล้ว) */
 export async function handleEvent(event: LineWebhookEvent, transport: LineTransport = httpLineTransport) {
   const db = await getDb();
-  const replies = await runEventEffects(db, event, transport);
+  const replies = (await runEventEffects(db, event, transport)).replies;
   const replyToken = 'replyToken' in event ? event.replyToken : '';
   if (replies.length > 0 && replyToken) await transport.reply(replyToken, replies.slice(0, 5));
 }
@@ -162,9 +178,10 @@ export async function runEventEffects(
   transport: LineTransport = httpLineTransport,
   prepared?: PreparedExternalEffects,
   afterCommit: AfterCommit = runNow,
-) {
+): Promise<BotTurnResult> {
   const userId = event.source.userId;
-  if (!userId) return [];
+  // § ไม่มี userId = ไม่มีห้องและไม่มี conversationId ให้ broadcast — คืนผลว่างไว้ ห้ามเดาค่า
+  if (!userId) return emptyTurn('');
   const settingsScope: ChatSettingsScope = {};
 
   // § bot ปิด → routeToStaffWhileBotDisabled ส่ง typing เอง — อย่าส่งซ้ำตรงนี้
@@ -186,11 +203,11 @@ export async function runEventEffects(
     case 'follow':
       return handleFollowEvent(db, event, lineUser.id, conversation.id, transport, prepared, settingsScope);
     case 'postback':
-      return handlePostbackEvent(db, event, conversation.id);
+      return handlePostbackEvent(db, event, conversation.id, conversation.mode, settingsScope);
     case 'unfollow':
       // § บันทึก event อย่างเดียว ไม่ตอบกลับ (unfollow ไม่มี replyToken ให้ใช้อยู่แล้ว)
       await recordFriendEvent(db, lineUser.id, 'unfollow', event.webhookEventId).catch(() => false);
-      return [];
+      return emptyTurn(conversation.id);
   }
 }
 
@@ -341,6 +358,9 @@ async function processOne(
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   let committedReplies: LineOutgoingMessage[] = [];
+  // § จับ persisted ไว้ใน closure ของ commitEffects — broadcast เกิดหลัง commit และส่งสำเร็จเท่านั้น ไม่ใช่ในนี้
+  let committedPersisted: PersistedBotReply[] = [];
+  let committedConversationId = '';
   // § เก็บ side effect (SSE) ไว้จน transaction commit — rollback แล้วต้องไม่มี event หลุดออกไป
   const postCommit: (() => void)[] = [];
   const afterCommit: AfterCommit = (fn) => postCommit.push(fn);
@@ -348,7 +368,9 @@ async function processOne(
     await db.transaction(async (tx) => {
       const outcome = await commitEffects(tx, row, async () => {
         const out = await runEventEffects(tx, restored, transport, prepared, afterCommit);
-        return { replies: out };
+        committedPersisted = out.persisted;
+        committedConversationId = out.conversationId;
+        return { replies: out.replies };
       });
       committedReplies = outcome?.replies ?? [];
     });
@@ -368,7 +390,7 @@ async function processOne(
   if (!await renewLease(row.id, owner)) return { kind: 'lost-ownership' };
 
   if (committedReplies.length > 0) {
-    return { kind: await dispatchReply(row, transport, owner, committedReplies) };
+    return { kind: await dispatchReply(row, transport, owner, committedReplies, { conversationId: committedConversationId, persisted: committedPersisted }) };
   }
   return { kind: await markDone(row.id, owner, 'none') ? 'done' : 'lost-ownership' };
 }
@@ -389,6 +411,7 @@ async function dispatchReply(
   transport: LineTransport,
   owner: string,
   messages: LineOutgoingMessage[],
+  broadcastOpts?: { conversationId: string; persisted: PersistedBotReply[] },
 ): Promise<ProcessOneOutcome['kind']> {
   if (!row.replyToken) return await expireReply(row.id, owner) ? 'expired' : 'lost-ownership';
   try {
@@ -417,7 +440,28 @@ async function dispatchReply(
   // § F5: markDone อาจล้มหลัง LINE รับ reply แล้ว — token ถูกใช้ไปแล้ว การ retry รอบหน้าจะได้ 400
   //   ซึ่ง dispatchReply แยกเป็น reply-ambiguous; ห้าม fallback ไป push ซ้ำผ่านช่องทางอื่น
   if (!await renewLease(row.id, owner)) return 'lost-ownership';
-  return await markDone(row.id, owner, 'pending') ? 'done' : 'lost-ownership';
+  if (!await markDone(row.id, owner, 'pending')) return 'lost-ownership';
+  if (broadcastOpts) {
+    for (const p of broadcastOpts.persisted.slice(0, 5)) {
+      broadcast({
+        type: 'new_message',
+        conversationId: broadcastOpts.conversationId,
+        payload: {
+          id: p.id,
+          conversationId: broadcastOpts.conversationId,
+          sender: 'bot',
+          messageType: p.reply.type,
+          textContent: p.reply.type === 'text' ? p.reply.text : null,
+          hasMedia: false,
+          metadata: p.reply.type === 'text' || p.reply.type === 'flex' ? null : { reply: p.reply },
+          flexPayload: p.reply.type === 'flex' ? p.reply.contents : null,
+          locationData: null,
+          createdAt: p.createdAt.toISOString(),
+        },
+      });
+    }
+  }
+  return 'done';
 }
 
 const PROFILE_RETRY_MS = 24 * 60 * 60 * 1000; // ลองดึงโปรไฟล์ที่พลาดซ้ำได้วันละครั้ง
@@ -505,7 +549,7 @@ async function handleMessageEvent(
   preparedMedia?: MediaIngestResult,
   afterCommit: AfterCommit = runNow,
   settingsScope?: ChatSettingsScope,
-): Promise<LineOutgoingMessage[]> {
+): Promise<BotTurnResult> {
   const msg = event.message;
   const messageType: InboundMessageType = msg.type === 'image' ? 'image'
     : msg.type === 'file' ? 'file'
@@ -518,7 +562,7 @@ async function handleMessageEvent(
   // § duplicate path: redelivery ผ่าน durable queue แล้วจะเจอ dedupKey เดิม (ON CONFLICT DO NOTHING)
   // จึงไม่ต้อง repairDuplicate — effects commit แล้ว row เดิมมี pendingReplies/done ให้ส่งต่อ
   const dup = await findInboundByLineMessageId(db, msg.id);
-  if (dup) return [];
+  if (dup) return emptyTurn(conversationId);
 
   // § record-first: บันทึกแถวข้อความก่อนดึงสื่อเสมอ — crash กลาง ingest จะเหลือแถวให้ redelivery
   // เห็น ไม่ใช่หายทั้งข้อความ (dedup mark ก่อน process จึงต้องมีแถวรอก่อน) ingest เสร็จค่อยแนบทับ
@@ -538,14 +582,16 @@ async function handleMessageEvent(
     messageType,
     textContent: msg.type === 'text' ? msg.text : null,
     mediaUrl: null,
-    mediaMetadata: null,
+    mediaMetadata: msg.type === 'sticker'
+      ? { stickerId: msg.stickerId, packageId: msg.packageId }
+      : null,
     locationData: msg.type === 'location'
       ? { title: msg.title, address: msg.address, latitude: msg.latitude, longitude: msg.longitude }
       : null,
     lineMessageId: msg.id,
     countUnread: staffHandling || !botEnabled,
   }, afterCommit);
-  if (!isNew) return [];
+  if (!isNew) return emptyTurn(conversationId);
 
   if (isMedia) {
     const ingested = preparedMedia ?? await ingestLineMedia(
@@ -564,7 +610,7 @@ async function handleMessageEvent(
     }
   }
 
-  if (staffHandling) return [];
+  if (staffHandling) return emptyTurn(conversationId);
 
   if (!botEnabled) {
     return routeToStaffWhileBotDisabled(db, conversationId, afterCommit);
@@ -572,8 +618,8 @@ async function handleMessageEvent(
 
   const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit, settingsScope);
   if (routed.state !== undefined) await updateBotState(db, lineUserPk, routed.state);
-  await persistBotReplies(db, conversationId, routed.replies);
-  return routed.replies;
+  const persisted = await persistBotReplies(db, conversationId, routed.replies);
+  return { replies: routed.replies, persisted, conversationId };
 }
 
 export const BOT_DISABLED_TEXT =
@@ -582,13 +628,13 @@ export const BOT_DISABLED_TEXT =
 // § บอทปิด → ย้ายห้องเข้าคิวเจ้าหน้าที่ (waiting_handoff) ผ่าน changeMode ของ c4
 // ห้าม UPDATE mode ตรง — สอง event ที่อ่าน bot_active พร้อมกันจะส่ง notice สองครั้งและทับห้องที่ admin claim แทรก
 // ตอบ notice เฉพาะผู้ที่ changeMode สำเร็จ (changed: true) คนที่แพ้ race ไม่ตอบซ้ำ
-async function routeToStaffWhileBotDisabled(db: DbOrTx, conversationId: string, afterCommit: AfterCommit = runNow): Promise<LineOutgoingMessage[]> {
+async function routeToStaffWhileBotDisabled(db: DbOrTx, conversationId: string, afterCommit: AfterCommit = runNow): Promise<BotTurnResult> {
   const changed = await changeMode(db, conversationId, 'waiting_handoff', {}, afterCommit);
-  if (!changed.ok || !changed.changed) return [];
+  if (!changed.ok || !changed.changed) return emptyTurn(conversationId);
 
   const replies: LineOutgoingMessage[] = [{ type: 'text', text: BOT_DISABLED_TEXT }];
-  await persistBotReplies(db, conversationId, replies);
-  return replies;
+  const persisted = await persistBotReplies(db, conversationId, replies);
+  return { replies, persisted, conversationId };
 }
 
 export async function routeBotMessage(
@@ -707,9 +753,11 @@ async function handleFollowEvent(
   transport: LineTransport,
   prepared?: PreparedExternalEffects,
   settingsScope?: ChatSettingsScope,
-): Promise<LineOutgoingMessage[]> {
+): Promise<BotTurnResult> {
   // § บันทึก friend event ก่อน (best-effort) เพื่อให้ {follow_count} รวมครั้งนี้ — พังห้ามล้ม welcome
   await recordFriendEvent(db, lineUserPk, 'follow', event.webhookEventId).catch(() => false);
+  const botEnabled = prepared?.botEnabled ?? await getChatSetting('bot_enabled', db, settingsScope);
+  if (!botEnabled) return emptyTurn(conversationId);
   const followCount = await getFollowCount(db, lineUserPk).catch(() => null);
   // § โปรไฟล์ดึงแบบ best-effort — พังหรือไม่มียังต้องส่ง welcome ต่อ (display_name ว่าง)
   const profile = prepared
@@ -717,12 +765,12 @@ async function handleFollowEvent(
     : await transport.getProfile(event.source.userId).catch(() => null);
   const replies = await getWelcomeMessages({ displayName: profile?.displayName ?? null, followCount }, db, settingsScope);
 
-  await persistBotReplies(db, conversationId, replies.slice(0, 1));
+  const persisted = await persistBotReplies(db, conversationId, replies.slice(0, 1));
 
-  return replies;
+  return { replies, persisted, conversationId };
 }
 
-async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, conversationId: string): Promise<LineOutgoingMessage[]> {
+async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, conversationId: string, mode: ConversationMode, settingsScope?: ChatSettingsScope): Promise<BotTurnResult> {
   await db.insert(chatMessages).values({
     id: generateId(),
     conversationId,
@@ -743,25 +791,33 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
     // § กดซ้ำไม่ตอบขอบคุณซ้ำ — คะแนนแถวแรกชนะแล้ว thank-you มีในประวัติแล้ว
     if (recorded.kind === 'recorded') {
       const thanks: LineOutgoingMessage[] = [{ type: 'text', text: csatThankYou(recorded.score) }];
-      await persistBotReplies(db, conversationId, thanks);
-      return thanks;
+      const persisted = await persistBotReplies(db, conversationId, thanks);
+      return { replies: thanks, persisted, conversationId };
     }
-    return [];
+    return emptyTurn(conversationId);
   }
 
   const confirmData = parseConfirmPostback(event.postback.data);
-  if (!confirmData) return [];
+  if (!confirmData) return emptyTurn(conversationId);
+
+  // § gate อยู่หลัง CSAT เท่านั้น — ห้องที่ปิดงานแล้วอยู่ในมือเจ้าหน้าที่เป็นปกติ แบบสำรวจต้องไม่โดนบล็อกตาม confirm
+  const botEnabled = await getChatSetting('bot_enabled', db, settingsScope);
+  if (!botEnabled || isHumanHandled(mode)) {
+    const replies: LineOutgoingMessage[] = [{ type: 'text', text: 'เจ้าหน้าที่กำลังดูแลเรื่องนี้ต่อค่ะ' }];
+    const persisted = await persistBotReplies(db, conversationId, replies);
+    return { replies, persisted, conversationId };
+  }
 
   const lineUser = await findLineUserByRaw(db, event.source.userId);
   const botState = (lineUser?.botState as CaseFlowState | null) ?? null;
   // § นอก confirm step (เช่น กดปุ่มซ้ำหลังส่งเรื่องแล้ว) คืน null → คง log-only ไม่ตอบซ้ำ
   const result = await handleConfirmPostback(db, confirmData, botState, event.source.userId);
-  if (!result) return [];
+  if (!result) return emptyTurn(conversationId);
 
   if (lineUser) {
     await updateBotState(db, lineUser.id, result.state);
   }
   // § persist-ก่อน-reply เหมือนสาย message — persist อยู่ใน transaction, reply อยู่นอก
-  await persistBotReplies(db, conversationId, result.replies);
-  return result.replies;
+  const persisted = await persistBotReplies(db, conversationId, result.replies);
+  return { replies: result.replies, persisted, conversationId };
 }

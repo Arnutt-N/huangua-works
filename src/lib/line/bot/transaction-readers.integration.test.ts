@@ -102,8 +102,9 @@ describe.skipIf(process.env.LINE_TX_DISPOSABLE !== '1')('ตัวอ่าน�
       message: { type: 'text', id: `message-${suffix}`, text: keyword },
     } as const;
     const transport = createRecordingTransport();
-    const replies = await withinTransaction((tx) => runEventEffects(tx, event, transport, { botEnabled: true, profile: null }));
-    expect(replies).toEqual([{ type: 'text', text: 'ทดสอบ' }]);
+    const turn = await withinTransaction((tx) => runEventEffects(tx, event, transport, { botEnabled: true, profile: null }));
+    if (typeof turn === 'string') throw new Error(turn);
+    expect(turn.replies).toEqual([{ type: 'text', text: 'ทดสอบ' }]);
     const messages = await db.select().from(schema.chatMessages);
     expect(messages.some((message) => message.textContent === 'ทดสอบ')).toBe(true);
   }, 15_000);

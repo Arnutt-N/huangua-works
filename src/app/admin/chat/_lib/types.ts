@@ -50,7 +50,9 @@ export interface Message {
   textContent: string | null;
   /** § server ไม่ส่งที่อยู่ไฟล์มาอีกแล้ว — ขอผ่าน read-url ตอนจะแสดง (T3/T4) */
   hasMedia?: boolean;
-  metadata?: { skipped?: string; fileName?: string; sizeBytes?: number; contentType?: string } | null;
+  metadata?: { skipped?: string; fileName?: string; sizeBytes?: number; contentType?: string; stickerId?: string; packageId?: string } | null;
+  flexPayload?: unknown;
+  locationData?: { title?: string | null; address?: string | null } | null;
   createdAt: string;
   clientTempId?: string | null;
   status?: 'pending' | 'failed';

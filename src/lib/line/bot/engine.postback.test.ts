@@ -22,7 +22,7 @@ const cannedRow = {
 
 const mockDb = {
   select: vi.fn(() => ({ from: () => ({ where: () => ({ limit: () => [cannedRow] }) }) })),
-  insert: vi.fn(() => ({ values: vi.fn(() => ({})) })),
+  insert: vi.fn(() => ({ values: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'm1', createdAt: new Date() }]), onConflictDoNothing: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'm1' }]) })) })) })),
   update: vi.fn(() => ({ set: () => ({ where: () => ({}) }) })),
 };
 
@@ -60,6 +60,7 @@ vi.mock('@/lib/cases/citizen-access', () => ({
 }));
 
 import { handleEvent } from './engine';
+import { getChatSetting } from '../settings';
 import { handleConfirmPostback } from './case-flow';
 import { createRecordingTransport } from '../conversation/recording-transport';
 
@@ -78,6 +79,12 @@ function postbackEvent(data: string) {
 describe('handleEvent · postback confirm:* dispatch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // § คืน implementation เดิมของ mockDb.select และ settings — mockImplementation เฉพาะเคสรั่วข้ามเคสได้
+    vi.mocked(mockDb.select).mockImplementation(() => ({ from: () => ({ where: () => ({ limit: () => [cannedRow] }) }) }) as never);
+    vi.mocked(getChatSetting).mockImplementation((async (key: string) => {
+      const defaults: Record<string, unknown> = { bot_enabled: true };
+      return defaults[key];
+    }) as never);
   });
 
   it('confirm:ok → เข้า case flow, persist ก่อน, ตอบผ่าน transport (replyToken เดิม)', async () => {
@@ -118,6 +125,30 @@ describe('handleEvent · postback confirm:* dispatch', () => {
       'U123',
     );
     expect(transport.calls.filter((c) => c.kind === 'reply')).toHaveLength(1);
+  });
+
+  it('ห้อง human_active กด confirm → ไม่สร้างเคส ตอบว่าเจ้าหน้าที่ดูแลต่อ', async () => {
+    vi.mocked(mockDb.select).mockImplementation(() => ({ from: () => ({ where: () => ({ limit: () => [{ ...cannedRow, mode: 'human_active' }] }) }) }) as never);
+    const transport = createRecordingTransport();
+
+    await handleEvent(postbackEvent('confirm:ok'), transport);
+
+    expect(handleConfirmPostback).not.toHaveBeenCalled();
+    const replies = transport.calls.filter((c) => c.kind === 'reply');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ messages: [{ type: 'text', text: 'เจ้าหน้าที่กำลังดูแลเรื่องนี้ต่อค่ะ' }] });
+  });
+
+  it('บอทปิดกด confirm → ไม่สร้างเคส ตอบว่าเจ้าหน้าที่ดูแลต่อ', async () => {
+    vi.mocked(getChatSetting).mockImplementation((async (key: string) => key === 'bot_enabled' ? false : true) as never);
+    const transport = createRecordingTransport();
+
+    await handleEvent(postbackEvent('confirm:ok'), transport);
+
+    expect(handleConfirmPostback).not.toHaveBeenCalled();
+    const replies = transport.calls.filter((c) => c.kind === 'reply');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ messages: [{ type: 'text', text: 'เจ้าหน้าที่กำลังดูแลเรื่องนี้ต่อค่ะ' }] });
   });
 
   it('postback อื่นคงพฤติกรรมเดิม: log only — ไม่เข้า case flow ไม่ตอบ', async () => {

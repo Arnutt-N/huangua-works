@@ -93,4 +93,22 @@ describe('MessageBubble สื่อจาก LINE', () => {
     renderMessage({ ...base, messageType: 'text', textContent: 'สวัสดี' });
     expect(screen.getByText('สวัสดี')).toBeInTheDocument();
   });
+
+  it('flex แสดงข้อความจาก contents.body แทนคำดิบ', () => {
+    renderMessage({
+      ...base, messageType: 'flex',
+      flexPayload: { type: 'bubble', body: { type: 'box', contents: [{ type: 'text', text: 'งานซ่อมถนน' }] } },
+    });
+    expect(screen.getByText('งานซ่อมถนน')).toBeInTheDocument();
+  });
+
+  it('location แสดงชื่อและที่อยู่', () => {
+    renderMessage({ ...base, messageType: 'location', locationData: { title: 'วัดหัวงัว', address: 'หมู่ 3' } });
+    expect(screen.getByText('วัดหัวงัว หมู่ 3')).toBeInTheDocument();
+  });
+
+  it('sticker ที่มี metadata แสดงเลขสติกเกอร์', () => {
+    renderMessage({ ...base, messageType: 'sticker', metadata: { stickerId: '11537', packageId: '1' } });
+    expect(screen.getByText('สติกเกอร์ #11537')).toBeInTheDocument();
+  });
 });

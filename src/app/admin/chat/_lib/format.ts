@@ -38,3 +38,31 @@ export function formatRelativeTime(iso: string | null): string {
   if (months < 12) return `${months} เดือนที่แล้ว`;
   return `${Math.floor(months / 12)} ปีที่แล้ว`;
 }
+
+/** ข้อความอ่านได้จาก Flex contents — เก็บเฉพาะโหนด text ใต้ body เป็นหลัก */
+export function flexContentsText(contents: unknown): string {
+  const texts: string[] = [];
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.type === 'text' && typeof obj.text === 'string' && obj.text.trim()) {
+      texts.push(obj.text.trim());
+    }
+    for (const value of Object.values(obj)) walk(value);
+  };
+  const body = (contents as { body?: unknown } | null)?.body;
+  walk(body ?? contents);
+  return texts.join(' ');
+}
+
+export function formatLocationText(locationData: { title?: string | null; address?: string | null } | null | undefined): string {
+  if (!locationData) return '[location]';
+  const parts = [locationData.title, locationData.address].filter(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0,
+  );
+  return parts.length > 0 ? parts.join(' ') : '[location]';
+}
