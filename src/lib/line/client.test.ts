@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LineApiError } from './client';
 
+// § getHeaders ระเบิดเมื่อ token หาย — เทสอื่นตั้ง token ปลอมไว้ ส่วนเคส token หายลบเองในเทสนั้น
+process.env.LINE_CHANNEL_ACCESS_TOKEN ??= 'test-token-for-unit-tests';
+
 const { circuitMock } = vi.hoisted(() => ({
   circuitMock: vi.fn(async (_endpoint: string, fn: () => Promise<unknown>) => fn()),
 }));
@@ -188,6 +191,19 @@ describe('LINE client · circuit/timeout/encode ของ richmenu และ pro
       await assertion;
     } finally {
       timeoutSpy.mockRestore();
+    }
+  });
+
+  it('token ไม่ตั้งค่า → throw ชัดเจนก่อนยิง fetch ไม่ใช่ Bearer undefined', async () => {
+    const saved = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+    delete process.env.LINE_CHANNEL_ACCESS_TOKEN;
+    try {
+      const fetchMock = mockFetch(() => lineResponse(200));
+      const { broadcastMessage } = await import('./client');
+      await expect(broadcastMessage([{ type: 'text', text: 'x' }], 'key-1')).rejects.toThrow('LINE_CHANNEL_ACCESS_TOKEN');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      if (saved !== undefined) process.env.LINE_CHANNEL_ACCESS_TOKEN = saved;
     }
   });
 });

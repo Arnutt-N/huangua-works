@@ -30,9 +30,12 @@ function retryAfterFrom(res: Response, status: number): number | undefined {
 }
 
 export function getHeaders(retryKey?: string): HeadersInit {
+  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  // § token หายต้องระเบิดตั้งแต่ต้นทาง ไม่ใช่ Bearer undefined เงียบ ๆ ให้ LINE ตอบ 401 แบบไม่มีร่องรอย
+  if (!token) throw new Error('LINE_CHANNEL_ACCESS_TOKEN ไม่ได้ตั้งค่า');
   return {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}`,
+    Authorization: `Bearer ${token}`,
     ...(retryKey ? { 'X-Line-Retry-Key': retryKey } : {}),
   };
 }
@@ -85,7 +88,7 @@ export async function getMessageContent(
 ): Promise<{ bytes: Uint8Array; contentType: string | null; contentLength: number | null }> {
   return withLineCircuit('/message/content', async () => {
     const res = await fetch(`${LINE_DATA_BASE}/message/${encodeURIComponent(messageId)}/content`, {
-      headers: { Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}` },
+      headers: getHeaders(),
       signal: AbortSignal.timeout(CONTENT_TIMEOUT_MS),
     });
     if (!res.ok) {
@@ -232,8 +235,8 @@ export async function uploadLineRichMenuImage(richMenuId: string, imageBuffer: B
     const res = await fetch(`${LINE_DATA_BASE}/richmenu/${encodeURIComponent(richMenuId)}/content`, {
       method: 'POST',
       headers: {
+        ...getHeaders(),
         'Content-Type': sniffImageContentType(imageBuffer),
-        Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}`,
       },
       body: new Uint8Array(imageBuffer),
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
@@ -250,7 +253,7 @@ export async function getLineRichMenuImage(
 ): Promise<{ bytes: Uint8Array; contentType: string }> {
   return withLineCircuit('/richmenu/content/get', async () => {
     const res = await fetch(`${LINE_DATA_BASE}/richmenu/${encodeURIComponent(richMenuId)}/content`, {
-      headers: { Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}` },
+      headers: getHeaders(),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {

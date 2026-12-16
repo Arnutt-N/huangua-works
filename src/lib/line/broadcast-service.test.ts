@@ -54,6 +54,7 @@ const {
   sendBroadcast,
   dryRunBroadcast,
   recoverStaleSending,
+  isTransientError,
   MULTICAST_BATCH_SIZE,
   MAX_TOTAL_ATTEMPTS,
 } = await import('./broadcast-service');
@@ -1217,5 +1218,17 @@ describe('dryRunBroadcast', () => {
     const result = await dryRunBroadcast({ kind: 'line_user_ids', ids: ['pk-1', 'pk-2'] });
     expect(result.estimatedRecipients).toBe(2);
     expect(followerMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('isTransientError', () => {
+  it('LineApiError status 0 (network ล้มจาก transport) → transient retry ได้', () => {
+    expect(isTransientError(new LineApiError('/message/broadcast', 0, 'fetch failed'))).toBe(true);
+  });
+
+  it('429/5xx transient ส่วน 4xx อื่นถาวร', () => {
+    expect(isTransientError(new LineApiError('/x', 429, ''))).toBe(true);
+    expect(isTransientError(new LineApiError('/x', 503, ''))).toBe(true);
+    expect(isTransientError(new LineApiError('/x', 400, ''))).toBe(false);
   });
 });
