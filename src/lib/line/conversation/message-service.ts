@@ -207,6 +207,7 @@ export type SendAdminReplyResult =
   | { kind: 'duplicate'; messageId: string; pushStatus: 'sent' }
   | { kind: 'push_failed'; messageId: string; pushStatus: 'failed' }
   | { kind: 'pending'; messageId: string; pushStatus: 'sending' }
+  | { kind: 'not_claimable' }
   | { kind: 'not_found' };
 
 /**
@@ -219,11 +220,16 @@ export async function sendAdminReply(
 ): Promise<SendAdminReplyResult> {
   const db = await getDb();
   const [conv] = await db
-    .select({ id: chatConversations.id, lineUserIdHash: chatConversations.lineUserIdHash })
+    .select({ id: chatConversations.id, lineUserIdHash: chatConversations.lineUserIdHash, mode: chatConversations.mode, assignedAdminId: chatConversations.assignedAdminId })
     .from(chatConversations)
     .where(eq(chatConversations.id, input.conversationId))
     .limit(1);
   if (!conv?.lineUserIdHash) return { kind: 'not_found' };
+
+  // § guard ที่เซิร์ฟเวอร์ก่อน dedup — composer ใน UI ล็อกอย่างเดียวไม่พอ เพราะยิง API ตรงได้
+  if (conv.mode !== 'human_active' || (conv.assignedAdminId && conv.assignedAdminId !== input.adminUserId)) {
+    return { kind: 'not_claimable' };
+  }
 
   const lineUser = await firstOrUndefined(
     db

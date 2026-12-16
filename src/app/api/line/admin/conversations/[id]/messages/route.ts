@@ -27,6 +27,8 @@ export async function POST(
   );
 
   switch (result.kind) {
+    case 'not_claimable':
+      return NextResponse.json({ error: 'ห้องนี้ไม่ได้อยู่ในความดูแลของคุณ' }, { status: 409 });
     case 'not_found':
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
     case 'push_failed':

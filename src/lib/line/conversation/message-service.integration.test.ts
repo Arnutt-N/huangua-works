@@ -279,6 +279,29 @@ describe('sendAdminReply', () => {
     expect(transport.calls).toHaveLength(0);
   });
 
+  test('ห้องโหมดบอท → not_claimable ไม่ insert ไม่ push', async () => {
+    const id = await createConv('bot_active');
+    const transport = createRecordingTransport();
+    const result = await sendAdminReply({ conversationId: id, adminUserId: ADMIN, text: 'ห้ามส่ง', clientTempId: `t-${id}` }, transport);
+    expect(result.kind).toBe('not_claimable');
+    expect(transport.calls).toHaveLength(0);
+    expect(await loadMessages(id)).toHaveLength(0);
+  });
+
+  test('ห้องที่มอบหมายให้ผู้อื่น → not_claimable แม้ใช้ clientTempId ของแถวเดิม', async () => {
+    const id = await createConv('human_active');
+    const owner = generateId();
+    const db = await getDb();
+    await db.update(chatConversations).set({ assignedAdminId: owner }).where(eq(chatConversations.id, id));
+    const transport = createRecordingTransport();
+    const first = await sendAdminReply({ conversationId: id, adminUserId: owner, text: 'จากเจ้าของห้อง', clientTempId: `t-${id}` }, transport);
+    expect(first.kind).toBe('sent');
+    const result = await sendAdminReply({ conversationId: id, adminUserId: ADMIN, text: 'จากคนอื่น', clientTempId: `t-${id}` }, transport);
+    expect(result.kind).toBe('not_claimable');
+    expect(transport.calls.filter((c) => c.kind === 'push')).toHaveLength(1);
+    expect(await loadMessages(id)).toHaveLength(1);
+  });
+
   test('persist ก่อน push เสมอ — แถว DB เกิดก่อน push ถูกเรียก (กัน ghost message)', async () => {
     const id = await createConv('human_active');
     const order: string[] = [];
