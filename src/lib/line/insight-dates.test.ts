@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getRichMenuInsightDaily, getRichMenuInsightSummary } from './client';
 import { validateInsightDailyRange, validateInsightRange } from './insight-dates';
 
+// § getHeaders ของ client.ts ระเบิดเมื่อ token หาย — เทสนี้เรียก client จริงผ่าน mock fetch
+process.env.LINE_CHANNEL_ACCESS_TOKEN ??= 'test-token-for-unit-tests';
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
