@@ -20,6 +20,7 @@ import { caseStatusFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
 import { COPY } from '@/lib/copy';
+import { LINE_BOT_NAME, formatBotName } from './organization';
 import { isGreeting } from './greeting';
 import { isWithinBusinessHours, outsideBusinessHoursText } from '../business-hours';
 import { getFollowCount, recordFriendEvent } from '../friend-events';
@@ -702,13 +703,17 @@ export async function routeBotMessage(
   if (engineV2) {
     const intentResult = await matchIntent(text, db);
     if (intentResult) {
-      return { replies: intentResult.responses };
+      return {
+        replies: intentResult.responses.map((message) =>
+          message.type === 'text' ? { ...message, text: formatBotName(message.text) } : message,
+        ),
+      };
     }
   }
 
   const faqResult = await matchFaq(db, text);
   if (faqResult) {
-    return { replies: await parseResponseText(faqResult.answer, db) };
+    return { replies: await parseResponseText(formatBotName(faqResult.answer), db) };
   }
 
   if (await isHandoffRequest(text, db, settingsScope)) {
@@ -726,7 +731,7 @@ export async function routeBotMessage(
     return { replies: [{
       type: 'text',
       text: [
-        `สวัสดีครับ 🙏 ยินดีต้อนรับสู่ ${COPY.ORG_SHORT}`,
+        `สวัสดีครับ 🙏 ยินดีต้อนรับสู่ ${LINE_BOT_NAME}`,
         'วันนี้ต้องการให้ช่วยเรื่องใดครับ พิมพ์ได้เลย',
         '',
         '📝 แจ้งเรื่องใหม่',
