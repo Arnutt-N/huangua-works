@@ -221,10 +221,32 @@ describe('routeBotMessage — existing behavior (TDD safety net)', () => {
     });
   });
 
+  describe('คำทักทาย', () => {
+    it.each([
+      'สวัสดี', 'สวัสดีครับ', 'สวัสดีค่ะ', 'สัวสดี', 'ดีค่ะ', 'ดีครับ', 'ดีจ้า',
+      'หวัดดี', 'สวัดี', 'สวัดดี', 'สวัสดีคับ', 'สวัสดี จ้า!!', 'Hello', 'HI',
+      'สวัสกี', 'สวัสสดี', 'สวัสดีครับ 🙏',
+    ])('แสดงเมนูเมื่อพิมพ์ %s', async (text) => {
+      const { replies } = await routeBotMessage(mockDb, makeEvent(text), text, 'user-pk', 'conv-1');
+      expect(replies).toHaveLength(1);
+      const message = (replies[0] as { text: string }).text;
+      for (const label of ['สวัสดี', 'แจ้งเรื่องใหม่', 'ติดตาม', 'คำถามที่พบบ่อย', 'ติดต่อเจ้าหน้าที่']) {
+        expect(message).toContain(label);
+      }
+    });
+
+    it.each(['สวัสดีครับ ไฟถนนดับ', 'ดี', 'ดีไหม', 'hit', 'สวัสดิการ', 'ดีครับแต่ยังไม่ได้รับเงิน'])(
+      'ไม่ทักกลับเมื่อมีเนื้อหาอื่น %s', async (text) => {
+        const { replies } = await routeBotMessage(mockDb, makeEvent(text), text, 'user-pk', 'conv-1');
+        expect((replies[0] as { text: string }).text).toContain('ไม่เข้าใจ');
+      },
+    );
+  });
+
   describe('fallback (no match)', () => {
     it('returns help text when nothing matches', async () => {
-      const event = makeEvent('สวัสดีครับ');
-      const replies = (await routeBotMessage(mockDb, event, 'สวัสดีครับ', 'user-pk', 'conv-1')).replies;
+      const event = makeEvent('ข้อความที่ไม่ตรงคำสั่ง');
+      const replies = (await routeBotMessage(mockDb, event, 'ข้อความที่ไม่ตรงคำสั่ง', 'user-pk', 'conv-1')).replies;
       expect(replies).toHaveLength(1);
       expect((replies[0] as { text: string }).text).toContain('ไม่เข้าใจ');
     });
