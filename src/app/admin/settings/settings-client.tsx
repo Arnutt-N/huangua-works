@@ -193,26 +193,27 @@ export function SettingsClient() {
                 {conns.feedback.msg}
               </div>
             )}
-            {(conns.data?.items ?? []).map((conn) => (
-              <div key={conn.provider} className="flex min-h-touch items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
-                <div className="text-sm">
-                  <span className="font-medium text-ink">{conn.provider}</span>
-                  <span className="text-muted"> — {conn.status}{conn.lastCheckedAt ? ` (ตรวจล่าสุด ${conn.lastCheckedAt})` : ''}</span>
+            {conns.data && (['line', 's3', 'smtp', 'telegram'] as const).map((provider) => {
+              const conn = conns.data?.items.find((item) => item.provider === provider);
+              return (
+                <div key={provider} className="flex min-h-touch items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
+                  <div className="text-sm">
+                    <span className="font-medium text-ink">{provider}</span>
+                    <span className="text-muted"> — {conn?.status ?? 'ยังไม่เคยตรวจ'}{conn?.lastCheckedAt ? ` (ตรวจล่าสุด ${conn.lastCheckedAt})` : ''}</span>
+                  </div>
+                  <Button
+                    onClick={() => handleRefresh(provider)}
+                    disabled={refreshingProvider !== null}
+                    aria-label={conn ? `ตรวจใหม่ ${provider}` : `ตรวจ ${provider}`}
+                    aria-busy={refreshingProvider === provider}
+                    className="min-h-touch"
+                    variant="secondary"
+                  >
+                    {refreshingProvider === provider ? 'กำลังตรวจ...' : conn ? 'ตรวจใหม่' : 'ตรวจ'}
+                  </Button>
                 </div>
-                <Button
-                  onClick={() => handleRefresh(conn.provider)}
-                  disabled={refreshingProvider === conn.provider}
-                  aria-busy={refreshingProvider === conn.provider}
-                  className="min-h-touch"
-                  variant="secondary"
-                >
-                  {refreshingProvider === conn.provider ? 'กำลังตรวจ...' : 'ตรวจใหม่'}
-                </Button>
-              </div>
-            ))}
-            {(conns.data?.items ?? []).length === 0 && (
-              <div className="text-sm text-muted">ยังไม่เคยกดตรวจ กดตรวจใหม่เพื่อเพิ่มรายการ</div>
-            )}
+              );
+            })}
           </div>
         )}
       </AdminCard>
