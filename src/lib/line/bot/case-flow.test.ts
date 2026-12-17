@@ -205,6 +205,7 @@ describe('case-flow · processCaseFlow · location step', () => {
 
     expect(alt).toContain('ยินยอม');
     expect(alt).toContain('043-601-494');
+    expect(alt).toContain('กองช่าง อบต.หัวงัว');
     expect(alt).toContain(BOT_CONSENT_NOTICE);
     // ข้อความแจ้งต้องมาก่อนคำแนะนำวิธียืนยัน ไม่ใช่หลัง
     expect(alt.indexOf(BOT_CONSENT_NOTICE)).toBeLessThan(alt.indexOf('กดปุ่ม'));

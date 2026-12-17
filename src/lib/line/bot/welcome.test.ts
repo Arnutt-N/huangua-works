@@ -25,7 +25,7 @@ describe('getWelcomeMessages', () => {
   it('greets with the organization name', async () => {
     const first = (await getWelcomeMessages())[0];
     const text = (first as { text: string }).text;
-    expect(text).toContain('อบต.หัวงัว');
+    expect(text).toContain('ยินดีต้อนรับสู่ กองช่าง อบต.หัวงัว');
   });
 
   it('lists the 4 main commands', async () => {
