@@ -1,3 +1,4 @@
+import { formatBotName } from './organization';
 import type { LineOutgoingMessage } from '../types';
 import type { DbOrTx } from '@/lib/db';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
@@ -20,5 +21,5 @@ export function fillWelcomeTemplate(text: string, fill: WelcomeFill): string {
 
 export async function getWelcomeMessages(fill: WelcomeFill = {}, context?: DbOrTx, scope?: ChatSettingsScope): Promise<LineOutgoingMessage[]> {
   const text = await getChatSetting('welcome_message', context, scope);
-  return [{ type: 'text', text: fillWelcomeTemplate(text, fill) }];
+  return [{ type: 'text', text: fillWelcomeTemplate(formatBotName(text), fill) }];
 }

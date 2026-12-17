@@ -1,3 +1,4 @@
+import { LINE_BOT_NAME } from './organization';
 import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '@/lib/db';
 import { categories } from '@/lib/db/schema';
@@ -47,7 +48,7 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
  * ทันทีที่ยืนยัน (ดู citizen-access/consent-policy.ts) — ถ้าลบข้อความนี้ การบันทึกนั้นไม่มีฐานรองรับ
  */
 export const BOT_CONSENT_NOTICE =
-  '🔒 การพิมพ์ "ยืนยัน" ถือว่าท่านยินยอมให้ อบต.หัวงัว เก็บและใช้ข้อมูลที่แจ้งในแชทนี้ (รวมถึงชื่อที่แสดงและรหัสผู้ใช้ LINE) เพื่อดำเนินการเรื่องของท่าน ตามนโยบายความเป็นส่วนตัวของ อบต. — หากต้องการถอนความยินยอม ติดต่อ 043-601-494';
+  `🔒 ${LINE_BOT_NAME}\nการพิมพ์ "ยืนยัน" ถือว่าท่านยินยอมให้องค์การบริหารส่วนตำบลหัวงัว เก็บและใช้ข้อมูลที่แจ้งในแชทนี้ (รวมถึงชื่อที่แสดงและรหัสผู้ใช้ LINE) เพื่อดำเนินการเรื่องของท่าน ตามนโยบายความเป็นส่วนตัวของ อบต. — หากต้องการถอนความยินยอม ติดต่อ 043-601-494`;
 
 export async function startCaseFlow(db: DbOrTx): Promise<{ state: CaseFlowState; reply: LineOutgoingMessage }> {
   return {

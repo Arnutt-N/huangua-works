@@ -208,6 +208,13 @@ describe('routeBotMessage — existing behavior (TDD safety net)', () => {
   });
 
   describe('FAQ fallback', () => {
+    it('แสดงชื่อกองช่างเพียงครั้งเดียวและคงชื่อหน่วยงานอื่น', async () => {
+      const answer = 'อบต.หัวงัว เปิดทำการ กองช่าง อบต.หัวงัว กองคลัง อบต.หัวงัว สำนักปลัด อบต.หัวงัว';
+      vi.mocked(matchFaq).mockResolvedValueOnce({ answer, id: 'faq-1', score: 1 });
+      const { replies } = await routeBotMessage(mockDb, makeEvent('เปิดกี่โมง'), 'เปิดกี่โมง', 'user-pk', 'conv-1');
+      expect(replies[0]).toMatchObject({ text: 'กองช่าง ' + answer });
+    });
+
     it('returns FAQ answer when matchFaq hits', async () => {
       vi.mocked(matchFaq).mockResolvedValueOnce({
         answer: 'เปิด 08:30-16:30',
@@ -230,7 +237,7 @@ describe('routeBotMessage — existing behavior (TDD safety net)', () => {
       const { replies } = await routeBotMessage(mockDb, makeEvent(text), text, 'user-pk', 'conv-1');
       expect(replies).toHaveLength(1);
       const message = (replies[0] as { text: string }).text;
-      for (const label of ['สวัสดี', 'แจ้งเรื่องใหม่', 'ติดตาม', 'คำถามที่พบบ่อย', 'ติดต่อเจ้าหน้าที่']) {
+      for (const label of ['ยินดีต้อนรับสู่ กองช่าง อบต.หัวงัว', 'แจ้งเรื่องใหม่', 'ติดตาม', 'คำถามที่พบบ่อย', 'ติดต่อเจ้าหน้าที่']) {
         expect(message).toContain(label);
       }
     });
