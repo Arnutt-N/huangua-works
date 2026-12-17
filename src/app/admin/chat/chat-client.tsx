@@ -48,6 +48,8 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
 
   const {
     messages,
+    closeRoom,
+    loadState,
     detail,
     setDetail,
     selectedMode,
@@ -88,15 +90,23 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
   const { connected } = useChatSse({
     onOpen: () => {
       loadConversations();
-      if (selectedId) loadMessages(selectedId);
+      if (selectedId) {
+        void loadMessages(selectedId).then((loaded) => {
+          if (!loaded) return;
+          markConversationRead(selectedId);
+          markReadLocal(selectedId);
+        });
+      }
     },
     onEvent: (event: SseChatEvent) => {
       if (event.type === 'new_message') {
         if (event.conversationId === selectedId) {
           // SAFETY: SSE new_message payload มาจาก server เดียวกับที่เสิร์ฟ list — shape ตรง Message
           // ถ้า drift จะพังที่ render ของข้อความนั้น ไม่ใช่ทั้งหน้า (applyIncoming ไม่ throw)
-          applyIncoming(event.payload as unknown as Message);
-          markConversationRead(selectedId);
+          const applied = applyIncoming(event.conversationId, event.payload as unknown as Message);
+          if (applied && loadState === 'ready' && detail?.id === selectedId) {
+            markConversationRead(selectedId);
+          }
         }
         loadConversations();
       }
@@ -123,9 +133,11 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
   const handleSelect = useCallback(
     (id: string) => {
       setSelectedId(id);
-      loadMessages(id);
-      markConversationRead(id);
-      markReadLocal(id);
+      void loadMessages(id, true).then((loaded) => {
+        if (!loaded) return;
+        markConversationRead(id);
+        markReadLocal(id);
+      });
     },
     [loadMessages, markReadLocal],
   );
@@ -151,7 +163,18 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
     if (selectedId) void transfer(selectedId, adminUserId);
   }, [selectedId, transfer, adminUserId]);
 
-  const showPanel = panelOpen && !!selectedId && !!detail;
+  const showPanel = panelOpen && !!selectedId;
+  const retryLoad = () => {
+    if (selectedId) handleSelect(selectedId);
+  };
+  const loadFeedback = loadState === 'error' ? (
+    <div className="p-4" role="alert">
+      <p>โหลดบทสนทนาไม่สำเร็จ</p>
+      <button type="button" className="underline" onClick={retryLoad}>ลองอีกครั้ง</button>
+    </div>
+  ) : loadState === 'loading' ? (
+    <p className="p-4" role="status">กำลังโหลดบทสนทนา</p>
+  ) : null;
 
   return (
     <>
@@ -190,6 +213,7 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
           }}
         />
         <ChatArea
+          loadFeedback={loadFeedback}
           connected={connected}
           counts={counts}
           listCollapsed={!listOpen}
@@ -205,7 +229,10 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
           ownershipBanner={ownershipBanner}
           cannedResponses={cannedResponses}
           panelOpen={panelOpen}
-          onBack={() => setSelectedId(null)}
+          onBack={() => {
+            closeRoom();
+            setSelectedId(null);
+          }}
           onModeChange={(mode) => selectedId && changeMode(selectedId, mode)}
           onSend={(text) => selectedId && send(selectedId, text)}
           onRetry={(msg) => selectedId && retry(selectedId, msg)}
@@ -219,14 +246,14 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
         {/* คอลัมน์ขวา: ข้อมูลลูกค้า (desktop เท่านั้น — mobile ใช้ dialog) */}
         {showPanel && (
           <aside className="hidden w-72 flex-none border-l border-border bg-surface-raised md:block">
-            <CustomerPanel
+            {loadFeedback ?? <CustomerPanel
               conversation={selectedConv}
               detail={detail}
               staff={staff}
               messages={messages}
               onTagsSaved={loadConversations}
               onClose={() => setPanelOpen(false)}
-            />
+            />}
           </aside>
         )}
       </div>
@@ -235,13 +262,13 @@ export function ChatClient({ adminUserId }: { adminUserId: string }) {
       <Dialog open={mobilePanelOpen} onOpenChange={setMobilePanelOpen}>
         <DialogContent className="p-0">
           <DialogTitle className="sr-only">ข้อมูลลูกค้า</DialogTitle>
-          <CustomerPanel
+          {loadFeedback ?? <CustomerPanel
             conversation={selectedConv}
             detail={detail}
             staff={staff}
             messages={messages}
             onTagsSaved={loadConversations}
-          />
+          />}
         </DialogContent>
       </Dialog>
 

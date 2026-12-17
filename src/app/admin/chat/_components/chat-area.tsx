@@ -22,6 +22,7 @@ export function ChatArea({
   messages,
   hasMore,
   actionError,
+  loadFeedback,
   ownershipBanner,
   cannedResponses,
   panelOpen,
@@ -48,6 +49,7 @@ export function ChatArea({
   messages: Message[];
   hasMore: boolean;
   actionError: string | null;
+  loadFeedback?: React.ReactNode;
   ownershipBanner: { ownerName: string | null } | null;
   cannedResponses: CannedResponse[];
   panelOpen: boolean;
@@ -151,14 +153,16 @@ export function ChatArea({
             onTogglePanel={onTogglePanel}
             onOpenPanelMobile={onOpenPanelMobile}
           />
-          <MessageList
+          {loadFeedback ?? (messages.length === 0 ? (
+            <p className="flex-1 p-4 text-sm text-muted">ยังไม่มีข้อความในบทสนทนานี้</p>
+          ) : <MessageList
             messages={messages}
             customerName={customerName}
             customerPicture={customerPicture}
             hasMore={hasMore}
             onLoadOlder={onLoadOlder}
             onRetry={onRetry}
-          />
+          />)}
           <Composer
             canReply={canReply}
             mode={mode}
