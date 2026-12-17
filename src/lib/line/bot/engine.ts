@@ -20,6 +20,7 @@ import { caseStatusFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
 import { COPY } from '@/lib/copy';
+import { isGreeting } from './greeting';
 import { isWithinBusinessHours, outsideBusinessHoursText } from '../business-hours';
 import { getFollowCount, recordFriendEvent } from '../friend-events';
 import {
@@ -718,6 +719,22 @@ export async function routeBotMessage(
       return { replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
     }
     return { replies: await triggerHandoff(db, conversationId, afterCommit) };
+  }
+
+  // § ให้คำตอบที่เจ้าหน้าที่กำหนดและการส่งต่อเจ้าหน้าที่มีสิทธิ์ก่อนเมนูทักทาย
+  if (isGreeting(normalized)) {
+    return { replies: [{
+      type: 'text',
+      text: [
+        `สวัสดีครับ 🙏 ยินดีต้อนรับสู่ ${COPY.ORG_SHORT}`,
+        'วันนี้ต้องการให้ช่วยเรื่องใดครับ พิมพ์ได้เลย',
+        '',
+        '📝 แจ้งเรื่องใหม่',
+        '🔍 ติดตาม ตามด้วยเลขเรื่อง เช่น ติดตาม HG123456789',
+        `📋 ${COPY.FAQ_LABEL}`,
+        '👨‍💼 ติดต่อเจ้าหน้าที่',
+      ].join('\n'),
+    }] };
   }
 
   return { replies: [{
