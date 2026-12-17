@@ -14,19 +14,67 @@ export function useMessages(loadConversations: () => void) {
   const [selectedMode, setSelectedMode] = useState<string>('bot_active');
   const [actionError, setActionError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const activeRoom = useRef<string | null>(null);
+  const requestVersion = useRef(0);
+  const incomingDuringLoad = useRef<Message[] | null>(null);
+  const closeRoom = useCallback(() => {
+    activeRoom.current = null;
+    requestVersion.current++;
+    incomingDuringLoad.current = null;
+  }, []);
   const loadingOlderRef = useRef(false);
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
 
-  const loadMessages = useCallback(async (id: string) => {
-    const data = await fetchConversationPage(id);
-    if (data) {
-      setMessages(data.messages);
+  const loadMessages = useCallback(async (id: string, select = false) => {
+    if (select) {
+      activeRoom.current = id;
+      incomingDuringLoad.current = null;
+      setMessages([]);
+      setDetail(null);
+      setHasMore(false);
+      setSelectedMode('bot_active');
+      setActionError(null);
+    }
+    if (activeRoom.current !== id) return false;
+    const version = ++requestVersion.current;
+    incomingDuringLoad.current ??= [];
+    setLoadState('loading');
+    const failLoad = () => {
+      if (version !== requestVersion.current) return;
+      setMessages([]);
+      setDetail(null);
+      setHasMore(false);
+      setSelectedMode('bot_active');
+      setLoadState('error');
+    };
+    try {
+      const data = await fetchConversationPage(id);
+      if (version !== requestVersion.current) return false;
+      if (!data) {
+        failLoad();
+        return false;
+      }
+      const ids = new Set(data.messages.map((message) => message.id));
+      const incoming = (incomingDuringLoad.current ?? []).filter((message) => {
+        if (ids.has(message.id)) return false;
+        ids.add(message.id);
+        return true;
+      });
+      setMessages([...data.messages, ...incoming]);
       setDetail(data.conversation);
       setSelectedMode(data.conversation.mode);
       setHasMore(data.hasMore);
+      setLoadState('ready');
+      return true;
+    } catch {
+      failLoad();
+      return false;
+    } finally {
+      if (version === requestVersion.current) incomingDuringLoad.current = null;
     }
   }, []);
 
@@ -34,21 +82,26 @@ export function useMessages(loadConversations: () => void) {
   const loadOlder = useCallback(async (id: string) => {
     if (loadingOlderRef.current) return;
     loadingOlderRef.current = true;
+    const version = requestVersion.current;
     try {
       // cursor = ข้อความจริงที่เก่าสุด (ข้าม optimistic bubble ที่ id ยังเป็น temp-)
       const before = messagesRef.current.find((m) => !m.id.startsWith('temp-'))?.id;
       if (!before) return;
       const data = await fetchConversationPage(id, { before });
-      if (data) {
+      if (data && activeRoom.current === id && version === requestVersion.current) {
         setMessages((prev) => [...data.messages, ...prev]);
         setHasMore(data.hasMore);
       }
+    } catch {
+      if (version === requestVersion.current) setActionError('โหลดข้อความก่อนหน้าไม่สำเร็จ');
     } finally {
       loadingOlderRef.current = false;
     }
   }, []);
 
-  const applyIncoming = useCallback((incoming: Message) => {
+  const applyIncoming = useCallback((conversationId: string, incoming: Message) => {
+    if (activeRoom.current !== conversationId) return false;
+    incomingDuringLoad.current?.push(incoming);
     setMessages((prev) => {
       // dedup 2 ทาง: id (event ซ้ำ) + clientTempId (แทนที่ optimistic bubble)
       const matches = (m: Message) =>
@@ -59,6 +112,7 @@ export function useMessages(loadConversations: () => void) {
       }
       return [...prev, incoming];
     });
+    return true;
   }, []);
 
   const deliverMessage = useCallback(
@@ -169,6 +223,8 @@ export function useMessages(loadConversations: () => void) {
   );
 
   return {
+    closeRoom,
+    loadState,
     messages,
     detail,
     setDetail,
