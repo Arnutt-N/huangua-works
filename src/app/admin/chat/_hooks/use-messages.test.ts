@@ -6,7 +6,11 @@ import { useMessages } from './use-messages';
 
 const sendReply = vi.fn();
 vi.mock('../_lib/api', () => ({
-  fetchConversationPage: vi.fn().mockResolvedValue(null),
+  fetchConversationPage: vi.fn().mockResolvedValue({
+    conversation: { id: 'conv-1', mode: 'human_active' },
+    messages: [],
+    hasMore: false,
+  }),
   patchConversation: vi.fn().mockResolvedValue({ ok: true }),
   sendReply: (...args: unknown[]) => sendReply(...args),
 }));
@@ -27,11 +31,14 @@ const incoming = (over: Partial<Message>): Message => ({
 });
 
 describe('useMessages dedup (applyIncoming)', () => {
-  it('appends a new incoming message once and dedups repeated event by id', () => {
+  it('appends a new incoming message once and dedups repeated event by id', async () => {
     const { result } = renderHook(() => useMessages(vi.fn()));
 
-    act(() => result.current.applyIncoming(incoming({ id: 'm1' })));
-    act(() => result.current.applyIncoming(incoming({ id: 'm1' })));
+    await act(async () => { await result.current.loadMessages('conv-1', true); });
+    act(() => {
+      result.current.applyIncoming('conv-1', incoming({ id: 'm1' }));
+      result.current.applyIncoming('conv-1', incoming({ id: 'm1' }));
+    });
 
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0]?.id).toBe('m1');
@@ -43,6 +50,7 @@ describe('useMessages dedup (applyIncoming)', () => {
     const { result } = renderHook(() => useMessages(vi.fn()));
 
     await act(async () => {
+      await result.current.loadMessages('conv-1', true);
       result.current.send('conv-1', 'ตอบกลับ');
     });
     expect(result.current.messages).toHaveLength(1);
@@ -51,11 +59,12 @@ describe('useMessages dedup (applyIncoming)', () => {
     expect(result.current.messages[0]?.status).toBe('pending');
 
     // SSE broadcast กลับมาพร้อม id จริง + clientTempId เดิม → แทนที่ ไม่เพิ่มแถว
-    act(() =>
+    act(() => {
       result.current.applyIncoming(
+        'conv-1',
         incoming({ id: 'srv-9', sender: 'admin', textContent: 'ตอบกลับ', clientTempId: tempId }),
-      ),
-    );
+      );
+    });
 
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0]?.id).toBe('srv-9');
