@@ -72,6 +72,15 @@ describe('Users Server Actions Error Handling', () => {
     expect(res.error).toBe('เกิดข้อผิดพลาดในการตรวจสอบข้อมูลผู้ใช้');
   });
 
+  it('รีเซ็ตได้เฉพาะผู้ดูแลระบบสูงสุดและห้ามรีเซ็ตตัวเอง', async () => {
+    const data = new FormData();
+    data.set('userId', 'admin-1');
+    data.set('newPassword', 'NewValidPassw0rd!');
+    const result = await resetPassword({ error: null }, data);
+    expect(requireStaffModule.requireStaff).toHaveBeenCalledWith(['superadmin']);
+    expect(result.error).toContain('ตัวเอง');
+  });
+
   it('resetPassword คืนข้อผิดพลาดอย่างปลอดภัยเมื่อค้นหาผู้ใช้ล้มเหลว', async () => {
     vi.spyOn(dbModule, 'getDb').mockRejectedValue(new Error('DB failure'));
 

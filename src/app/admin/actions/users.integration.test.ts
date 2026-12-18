@@ -39,6 +39,7 @@ vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 
 import { closeDb, getDb } from '@/lib/db';
 import { auditLogs, users } from '@/lib/db/schema';
+import { createResetToken, validateResetToken } from '@/lib/auth/reset-token';
 import { generateId } from '@/lib/id';
 import { createUser, resetPassword, toggleUserActive, updateUserRole } from './users';
 
@@ -137,11 +138,30 @@ describe('users actions · สำเร็จยังทำงานเหม�
 });
 
 describe('users actions · เปลี่ยนรหัส bump passwordVersion (ตัด session ค้าง)', () => {
+  test.each(['citizen', 'inactive'])('ไม่เปลี่ยนรหัสหรือยกเลิกลิงก์ของบัญชี %s', async (kind) => {
+    const db = await getDb();
+    await db.update(users).set(kind === 'citizen' ? { role: 'citizen' } : { isActive: false })
+      .where(eq(users.id, targetId));
+    const before = await getTarget();
+    const token = await createResetToken(targetId);
+    const result = await resetPassword({ error: null }, form({ userId: targetId, newPassword: 'NewPassw0rd!' }));
+    try {
+      expect(result.error).toBeTruthy();
+      expect((await getTarget()).passwordHash).toBe(before.passwordHash);
+      expect(await validateResetToken(token)).toBeTruthy();
+    } finally {
+      await db.update(users).set({ role: 'officer', isActive: true }).where(eq(users.id, targetId));
+    }
+  });
+
   test('resetPassword bump version +1', async () => {
+    const token = await createResetToken(targetId);
+    expect(await validateResetToken(token)).toBeTruthy();
     const before = (await getTarget()).passwordVersion;
     await resetPassword({ error: null }, form({ userId: targetId, newPassword: 'NewPassw0rd!' }));
 
     expect((await getTarget()).passwordVersion).toBe(before + 1);
+    expect(await validateResetToken(token)).toBeNull();
     expect(mocks.redirect).toHaveBeenCalledWith('/admin/users?ok=password');
   });
 });

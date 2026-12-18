@@ -2,10 +2,10 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db';
 import { firstOrUndefined } from '@/lib/db/query-helpers';
-import { users } from '@/lib/db/schema';
+import { passwordResetTokens, users } from '@/lib/db/schema';
 import { AUDIT_ACTIONS, logAudit } from '@/lib/audit';
 import { generateId } from '@/lib/id';
 import { hashPassword } from '@/lib/password';
@@ -294,14 +294,20 @@ export async function resetPassword(
     // § เขียนข้อมูลผู้ใช้และ audit ใน tx เดียว — audit ล้มต้อง rollback ทั้งก้อน
     // § bump passwordVersion ตัด session เดิมทั้งหมดของบัญชีนี้ (กัน session หลุดใช้ต่อ)
     await db.transaction(async (tx) => {
-      await tx
+      // § ยกเลิกลิงก์เดิมก่อนเขียนผู้ใช้ ตามลำดับล็อกเดียวกับ completePasswordReset
+      await tx.update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt)));
+      const updated = await tx
         .update(users)
         .set({
           passwordHash,
           passwordVersion: sql`${users.passwordVersion} + 1`,
           updatedAt: new Date(),
         })
-        .where(eq(users.id, userId));
+        .where(and(eq(users.id, userId), eq(users.isActive, true), ne(users.role, 'citizen')))
+        .returning({ id: users.id });
+      if (!updated.length) throw new Error('ต้องเป็นบัญชีเจ้าหน้าที่ที่เปิดใช้งานอยู่');
 
       await logAudit({
         userId: actor.id,
