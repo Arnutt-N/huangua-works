@@ -16,7 +16,7 @@ import {
 } from '../webhook-events';
 import { lookupHash } from '../identity';
 import { createRecordingTransport } from '../conversation/recording-transport';
-import { processWebhookEvents, releaseLease } from './engine';
+import { processWebhookEvents, releaseLease, routeBotMessage } from './engine';
 import type { LineWebhookEvent } from '../types';
 
 // § ต้องมี docker compose up -d postgres redis up-redis + .env.local ก่อนรัน
@@ -91,6 +91,34 @@ async function rowOf(id: string) {
 }
 
 describe('durable LINE webhook events · integration', () => {
+  test('รูปก่อนแจ้ง 20 วินาทีต้องรอเลือก รวมกับรูปใหม่ และไม่ติดไปรอบถัดไป', async () => {
+    const db = await getDb();
+    const id = FIXTURE_PREFIX + 'photos';
+    await db.insert(lineUsers).values({ id, lineUserIdHash: id, lineUserIdEnc: id });
+    try {
+      const send = async (offset: number, text: string | null) => {
+        const event = messageEvent(id, offset);
+        if (event.type !== 'message') throw new Error('ต้องเป็นข้อความ');
+        event.message = text === null ? { type: 'image', id: String(offset) }
+          : { type: 'text', id: String(offset), text };
+        const result = await routeBotMessage(db, event, text, id, 'room', new Date(), undefined, undefined,
+          text === null ? { kind: 'stored', url: 'https://example.org/' + offset + '.jpg', contentType: 'image/jpeg', sizeBytes: 123 } : undefined);
+        if (result.state !== undefined) await db.update(lineUsers).set({ botState: result.state }).where(eq(lineUsers.id, id));
+        return result;
+      };
+      await send(0, null);
+      const offer = await send(20000, 'แจ้งเรื่องใหม่');
+      expect(offer.replies[0]?.quickReply?.items).toHaveLength(2);
+      expect(offer.state?.attachments).toBeUndefined();
+      expect((await send(21000, 'ใช้รูป')).state?.attachments).toHaveLength(1);
+      expect((await send(22000, null)).state?.attachments).toHaveLength(2);
+      expect((await send(23000, 'ยกเลิก')).state).toBeNull();
+      expect((await send(24000, 'แจ้ง')).state).toEqual({ step: 'category' });
+    } finally {
+      await db.delete(lineUsers).where(eq(lineUsers.id, id));
+    }
+  });
+
   test('retention ลบเฉพาะ terminal row ที่เก่า — pending/recent อยู่รอด', async () => {
     const old = new Date(Date.now() - WEBHOOK_RETENTION_MS - 60_000);
     const oldDone = await insertRaw({ dedupKey: 'retire-done', lineUserIdHash: 'h-retire', status: 'done', updatedAt: old });
