@@ -64,6 +64,11 @@ function dialogDescriptionMatcher(_content: string, element: Element | null) {
   return element?.textContent?.includes('จะเข้าสู่ระบบไม่ได้') ?? false;
 }
 
+it('แสดงปุ่มรีเซ็ตเฉพาะเจ้าหน้าที่ที่เปิดใช้งาน', () => {
+  renderClient();
+  expect(screen.getAllByRole('button', { name: 'รีเซ็ตรหัสผ่าน' })).toHaveLength(1);
+});
+
 describe('UsersClient ระงับบัญชี', () => {
   it('กด "ระงับ" → เปิด ConfirmDialog, ยังไม่ส่ง action', async () => {
     const user = userEvent.setup();

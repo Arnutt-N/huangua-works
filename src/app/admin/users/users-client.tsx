@@ -270,7 +270,7 @@ export function UsersClient({
                 </Dialog>
 
                 {/* Reset password (superadmin only) */}
-                {canResetPassword && u.id !== currentUserId && (
+                {canResetPassword && u.id !== currentUserId && u.isActive && u.role !== 'citizen' && (
                   <Dialog
                     open={resetOpen === u.id}
                     onOpenChange={(open) => setResetOpen(open ? u.id : null)}
@@ -291,7 +291,7 @@ export function UsersClient({
                       <DialogHeader>
                         <DialogTitle>รีเซ็ตรหัสผ่าน: {u.fullName}</DialogTitle>
                         <DialogDescription>
-                          ตั้งรหัสผ่านใหม่ให้ผู้ใช้ — รหัสผ่านเดิมจะใช้ไม่ได้ทันที
+                          ยืนยันตัวตนของเจ้าหน้าที่ก่อนรีเซ็ต รหัสผ่านเดิมและลิงก์รีเซ็ตเก่าจะใช้ไม่ได้ ทุกอุปกรณ์ต้องเข้าสู่ระบบใหม่
                         </DialogDescription>
                       </DialogHeader>
                       <ResetPasswordForm
@@ -497,6 +497,9 @@ function ResetPasswordForm({
   return (
     <form action={action} className="space-y-4">
       <input type="hidden" name="userId" value={userId} />
+      <p className="text-sm text-muted">
+        ส่งรหัสใหม่ให้เจ้าหน้าที่เป็นการส่วนตัว แล้วให้เปลี่ยนทันทีใน “โปรไฟล์ของฉัน”
+      </p>
       <div>
         <Label htmlFor="rp-newPassword">รหัสผ่านใหม่</Label>
         <Input

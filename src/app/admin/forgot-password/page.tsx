@@ -3,7 +3,6 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Navbar } from '@/components/landing/Navbar';
 import { SiteFooter } from '../../../components/site/site-footer';
-import { ForgotPasswordForm } from './forgot-password-form';
 
 export const metadata: Metadata = { title: 'ลืมรหัสผ่าน' };
 
@@ -29,10 +28,11 @@ export default function ForgotPasswordPage() {
           <div className="glass-panel mt-6 rounded-xl p-6 shadow-lg sm:p-8">
             <h1 className="text-2xl font-bold text-ink">ลืมรหัสผ่าน</h1>
             <p className="mt-2 text-sm text-muted">
-              กรอกอีเมลที่ลงทะเบียนไว้ เราจะส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ให้
+              ติดต่อผู้ดูแลระบบสูงสุด (Superadmin) ของหน่วยงานเพื่อยืนยันตัวตนและขอรหัสผ่านใหม่
             </p>
-
-            <ForgotPasswordForm />
+            <p className="mt-3 text-sm text-muted">
+              ไม่ต้องแจ้งรหัสผ่านเดิม เมื่อเข้าสู่ระบบได้แล้ว ให้ไปที่ “โปรไฟล์ของฉัน” แล้วเลือก “เปลี่ยนรหัสผ่าน” ทันที
+            </p>
           </div>
         </div>
       </main>
