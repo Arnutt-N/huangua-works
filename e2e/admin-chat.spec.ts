@@ -19,7 +19,7 @@ const TEST_MESSAGE = 'ประวัติสนทนาที่ใช้ท�
 let testLineUserRowId: string;
 let testConversationId: string;
 
-async function loginForRecovery(page: Page) {
+async function loginForChat(page: Page) {
   await page.goto('/admin/login');
   await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
   await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
@@ -91,7 +91,7 @@ test.describe('admin chat page', () => {
       }
       Object.defineProperty(window, 'EventSource', { value: TestEventSource });
     });
-    await loginForRecovery(page);
+    await loginForChat(page);
 
     const detail = `**/api/line/admin/conversations/${testConversationId}`;
     let release!: () => void;
@@ -127,7 +127,7 @@ test.describe('admin chat page', () => {
 
   test('loads the profile on retry after a conversation request fails', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await loginForRecovery(page);
+    await loginForChat(page);
 
     await page.route(`**/api/line/admin/conversations/${testConversationId}`, (route) =>
       route.fulfill({ status: 500 }),
@@ -151,11 +151,7 @@ test.describe('admin chat page', () => {
     test.slow(); // Turbopack compile on slow FS
 
     // Login
-    await page.goto('/admin/login');
-    await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
-    await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /เข้าระบบ/ }).click();
-    await expect(page).toHaveURL(/\/admin$/, { timeout: 10_000 });
+    await loginForChat(page);
 
     // Navigate to chat
     await page.goto('/admin/chat', { waitUntil: 'domcontentloaded' });
@@ -172,56 +168,35 @@ test.describe('admin chat page', () => {
   test('selecting a conversation shows messages panel', async ({ page }) => {
     test.slow();
 
-    await page.goto('/admin/login');
-    await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
-    await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /เข้าระบบ/ }).click();
+    await loginForChat(page);
 
     await page.goto('/admin/chat', { waitUntil: 'domcontentloaded' });
 
-    // Try to find a conversation; if none, skip the rest
-    const convButton = page.locator('button:has-text("ผู้ใช้ทดสอบแชต E2E")');
-    const hasConversation = await convButton.isVisible().catch(() => false);
-
-    if (hasConversation) {
-      await convButton.click();
-      // After selecting, the mode badge should appear
-      await expect(page.getByText(/Bot ตอบอัตโนมัติ|รอเจ้าหน้าที่|เจ้าหน้าที่ตอบ|ปิดเรื่อง/).first()).toBeVisible({
-        timeout: 15_000,
-      });
-    }
+    // § ต้องเห็นข้อความที่สร้างไว้จริง ห้ามผ่านเมื่อยังโหลดรายการไม่เสร็จ
+    const conversation = page.getByRole('button', { name: new RegExp(`^${TEST_DISPLAY_NAME}`) });
+    await conversation.click({ timeout: 30_000 });
+    await expect(page.getByText(TEST_MESSAGE, { exact: true })).toBeVisible({ timeout: 30_000 });
   });
 
-  test('SSE connection establishes (no crash on malformed events)', async ({ page }) => {
+  test('เปิด SSE ได้และหน้าแชทไม่มีข้อผิดพลาดตอนเชื่อมต่อ', async ({ page }) => {
     test.slow();
-
-    await page.goto('/admin/login');
-    await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
-    await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /เข้าระบบ/ }).click();
-
-    await page.goto('/admin/chat', { waitUntil: 'domcontentloaded' });
-
-    // Wait for page to settle (SSE connects on mount)
-    await page.waitForTimeout(3000);
-
-    // No uncaught errors in console
+    await loginForChat(page);
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
-
-    await page.waitForTimeout(2000);
-    const fatalErrors = errors.filter((e) => !e.includes('replyToken'));
-    expect(fatalErrors).toHaveLength(0);
+    const [stream] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/line/admin/sse', { timeout: 30_000 }),
+      page.goto('/admin/chat', { waitUntil: 'domcontentloaded' }),
+    ]);
+    expect(stream.status()).toBe(200);
+    expect(stream.headers()['content-type']).toContain('text/event-stream');
+    await expect(page.getByLabel('ค้นหาการสนทนา')).toBeVisible();
+    expect(errors).toEqual([]);
   });
 
   test('filter chips switch active state and keep the list rendered', async ({ page }) => {
     test.slow();
 
-    await page.goto('/admin/login');
-    await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
-    await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /เข้าระบบ/ }).click();
-    await expect(page).toHaveURL(/\/admin$/, { timeout: 10_000 });
+    await loginForChat(page);
 
     await page.goto('/admin/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.getByLabel('ค้นหาการสนทนา')).toBeVisible({ timeout: 20_000 });
@@ -242,20 +217,13 @@ test.describe('admin chat page', () => {
     test.slow();
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/admin/login');
-    await page.getByLabel('อีเมล').fill(ADMIN_EMAIL);
-    await page.getByLabel('รหัสผ่าน').fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /เข้าระบบ/ }).click();
-    await expect(page).toHaveURL(/\/admin$/, { timeout: 10_000 });
+    await loginForChat(page);
 
     await page.goto('/admin/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.getByLabel('ค้นหาการสนทนา')).toBeVisible({ timeout: 20_000 });
 
     const convButton = page.locator('button:has-text("ผู้ใช้ทดสอบแชต E2E")');
-    const hasConversation = await convButton.isVisible().catch(() => false);
-    if (!hasConversation) return; // DB was cleaned — nothing to open
-
-    await convButton.click();
+    await convButton.click({ timeout: 30_000 });
     await expect(
       page.getByText(/Bot ตอบอัตโนมัติ|รอเจ้าหน้าที่|เจ้าหน้าที่ตอบ|ปิดเรื่อง/).first(),
     ).toBeVisible({ timeout: 15_000 });
