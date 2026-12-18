@@ -39,7 +39,7 @@ vi.mock('./faq-matcher', () => ({
 
 vi.mock('./case-flow', () => ({
   startCaseFlow: vi.fn(async () => ({
-    state: { step: 'title' },
+    state: { step: 'category' },
     reply: { type: 'text', text: 'กรุณาพิมพ์หัวข้อเรื่อง' },
   })),
   processCaseFlow: vi.fn(async () => ({
@@ -307,13 +307,30 @@ describe('handleEvent (transport ถูก inject — ไม่ยิง LINE �
   });
 });
 
-it('รับรูปเฉพาะระหว่างแจ้งเรื่อง ป้องกันรูปซ้ำและคงขั้นตอนเดิม', async () => {
+it('รับรูปก่อนและระหว่างแจ้งเรื่อง ป้องกันรูปซ้ำและคงขั้นตอนเดิม', async () => {
   const photo = { kind: 'stored' as const, url: 'https://example.org/media/line-inbound/test.jpg', contentType: 'image/jpeg', sizeBytes: 123 };
   const receive = (botState: unknown) => {
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState }] }) }) }) } as never;
     return routeBotMessage(db, makeEvent(null, 'image'), null, 'u', 'c', new Date(), undefined, undefined, photo);
   };
-  expect((await receive(null)).state).toBeUndefined();
+  const waiting = (await receive(null)).state;
+  expect(waiting?.step).toBe('recentPhotos');
+  const db = { select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState: waiting }] }) }) }) } as never;
+  const start = (delay: number, room = 'c', user = 'u') => {
+    const event: import('../types').LineMessageEvent = makeEvent('แจ้ง');
+    event.timestamp = waiting!.recent![0]!.at + delay;
+    return routeBotMessage(db, event, 'แจ้ง', user, room, new Date(0));
+  };
+  for (const delay of [20000, 300000]) {
+    const offer = await start(delay);
+    expect(offer.state?.step).toBe('choosePhotos');
+    expect(offer.state?.attachments).toBeUndefined();
+  }
+  for (const result of [await start(-1), await start(300001), await start(1, 'other'), await start(1, 'c', 'other')])
+    expect(result.state?.step).toBe('category');
+  expect((await receive(waiting)).state).toBeUndefined();
+  const full = Array.from({ length: 5 }, (_, i) => ({ url: String(i), type: 'image/jpeg', size: 1 }));
+  expect((await receive({ step: 'title', attachments: full })).state).toBeUndefined();
   const result = await receive({ step: 'confirm' });
   expect(result.state).toEqual({ step: 'confirm', attachments: [{ url: photo.url, type: 'image/jpeg', size: 123 }] });
   expect((await receive(result.state)).state).toBeUndefined();

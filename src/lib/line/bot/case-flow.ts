@@ -15,7 +15,11 @@ export type { CaseConfirmPostbackData, ConfirmEditableField };
 
 export interface CaseFlowState {
   attachments?: { url: string; type: string; size: number }[];
-  step: 'category' | 'title' | 'description' | 'location' | 'confirm';
+  recent?: { at: number; photo: { url: string; type: string; size: number } }[];
+  owner?: string;
+  conversationId?: string;
+  choiceAt?: number;
+  step: 'recentPhotos' | 'choosePhotos' | 'category' | 'title' | 'description' | 'location' | 'confirm';
   categoryId?: string;
   categoryName?: string;
   title?: string;
@@ -95,10 +99,30 @@ export async function processCaseFlow(
   input: string,
   state: CaseFlowState,
   lineUserId: string,
+  eventAt = Date.now(),
 ): Promise<{ state: CaseFlowState | null; replies: LineOutgoingMessage[] }> {
   const text = input.trim();
 
+  if (text === 'ยกเลิก' || text.toLowerCase() === 'cancel') {
+    return { state: null, replies: [{ type: 'text', text: CANCELLED_TEXT }] };
+  }
+
   switch (state.step) {
+    case 'recentPhotos':
+      return { state: null, replies: [] };
+    case 'choosePhotos': {
+      const age = eventAt - (state.choiceAt ?? -Infinity);
+      const expired = !(age >= 0 && age <= 300_000);
+      if (!expired && text !== 'ใช้รูป' && text !== 'ไม่ใช้รูป') {
+        return { state, replies: [{ type: 'text', text: 'กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" หรือพิมพ์ "ยกเลิก"' }] };
+      }
+      const { state: next, reply } = await startCaseFlow(db);
+      if (expired) return { state: next, replies: [{ type: 'text', text: 'หมดเวลาเลือกรูป กรุณาส่งรูปอีกครั้งก่อนยืนยัน' }, reply] };
+      const photos = text === 'ใช้รูป' ? (state.recent ?? []).map(item => item.photo) : [];
+      if (photos.length) next.attachments = photos;
+      const message = photos.length === 5 ? 'แนบครบ 5 รูปแล้วครับ' : 'แนบ ' + photos.length + '/5 รูป ส่งรูปเพิ่มได้ก่อนยืนยัน';
+      return { state: next, replies: [{ type: 'text', text: message }, reply] };
+    }
     case 'category': {
       const matched = await resolveCategory(db, text);
       if (!matched) {

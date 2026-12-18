@@ -655,11 +655,34 @@ export async function routeBotMessage(
   // § ตัดสินใจ route อย่างเดียว — ห้ามเขียน botState ที่นี่ (เขียนตอน commitEffects เท่านั้น)
   //   ข้อยกเว้นเดียวคือ handoff ที่เรียก changeMode ผ่าน triggerHandoff พร้อม afterCommit
   //   (SSE ถูก defer จน commit) — ไม่ใช่ pure function ตามชื่อเดิม
+  // § ใช้เวลา LINE เพื่อไม่ให้เวลารอคิวกินช่วงเลือกรูป
+  const recentForSender = (state: CaseFlowState | null) =>
+    event.source.type === 'user' && state?.owner === lineUserPk && state.conversationId === conversationId;
+  const recentAtEvent = (state: CaseFlowState | null) =>
+    (recentForSender(state) ? state?.recent ?? [] : []).filter(({ at }) =>
+      event.timestamp >= at && event.timestamp - at <= 300_000);
   if (!text) {
     if (event.message.type === 'image') {
       const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
       const state = user?.botState as CaseFlowState | null;
-      if (state?.step) {
+      if ((!state || state.step === 'recentPhotos' || state.step === 'choosePhotos') && event.source.type === 'user') {
+        if (image?.kind !== 'stored' || !image.contentType.startsWith('image/')) {
+          return { replies: [{ type: 'text', text: 'บันทึกรูปไม่สำเร็จ กรุณาส่งรูปอีกครั้ง' }] };
+        }
+        const choosing = state?.step === 'choosePhotos' && recentForSender(state)
+          && event.timestamp >= (state.choiceAt ?? Infinity) && event.timestamp - state.choiceAt! <= 300_000;
+        const recent = choosing ? [...(state.recent ?? [])]
+          : state?.step === 'recentPhotos' ? recentAtEvent(state) : [];
+        if (recent.some(item => item.photo.url === image.url)) return { replies: [] };
+        if (recent.length >= 5) return { replies: [{ type: 'text', text: 'ครบ 5 รูปแล้ว รูปล่าสุดไม่ได้เพิ่มครับ' }] };
+        recent.push({ at: event.timestamp, photo: { url: image.url, type: image.contentType, size: image.sizeBytes } });
+        if (choosing) return { state: { ...state, recent }, replies: [photoChoice(recent.length)] };
+        return {
+          state: { step: 'recentPhotos', owner: lineUserPk, conversationId, recent },
+          replies: [{ type: 'text', text: 'รับรูปแล้ว พิมพ์ "แจ้งเรื่องใหม่" ภายใน 5 นาทีเพื่อเลือกแนบรูปครับ' }],
+        };
+      }
+      if (state?.step && state.step !== 'recentPhotos' && state.step !== 'choosePhotos') {
         const photos = state.attachments ?? [];
         if (image?.kind !== 'stored' || !image.contentType.startsWith('image/')) {
           return { replies: [{ type: 'text', text: 'บันทึกรูปไม่สำเร็จ กรุณาส่งรูปอีกครั้งก่อนยืนยัน' }] };
@@ -693,11 +716,18 @@ export async function routeBotMessage(
 
   const normalized = text.trim().toLowerCase();
 
+  const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
+  const botState = user?.botState as CaseFlowState | null;
   if (
     normalized.includes('แจ้งเรื่อง') ||
     normalized.includes('ร้องเรียน') ||
     normalized === 'แจ้ง'
   ) {
+    const recent = botState?.step === 'recentPhotos' ? recentAtEvent(botState) : [];
+    if (recent.length) return {
+      state: { ...botState, step: 'choosePhotos', recent, choiceAt: event.timestamp },
+      replies: [photoChoice(recent.length)],
+    };
     const { state, reply } = await startCaseFlow(db);
     return { replies: [reply], state };
   }
@@ -716,11 +746,11 @@ export async function routeBotMessage(
     return { replies: [getFaqReply()] };
   }
 
-  const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
-  const botState = user?.botState as CaseFlowState | null;
-
-  if (botState) {
-    const result = await processCaseFlow(db, text, botState, event.source.userId);
+  if (botState?.step === 'recentPhotos' && ['ยกเลิก', 'cancel'].includes(normalized)) {
+    return { state: null, replies: [{ type: 'text', text: 'ยกเลิกการใช้รูปแล้วครับ' }] };
+  }
+  if (botState && botState.step !== 'recentPhotos' && (botState.step !== 'choosePhotos' || recentForSender(botState))) {
+    const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);
     return { replies: result.replies, state: result.state };
   }
 
@@ -782,6 +812,16 @@ async function trackCase(db: Db, trackingCode: string): Promise<LineOutgoingMess
     return [{ type: 'text', text: `ไม่พบเรื่องเลข ${trackingCode} กรุณาตรวจสอบเลขติดตามอีกครั้ง` }];
   }
   return [caseStatusFlex(view.trackingCode, view.status, view.title)];
+}
+
+function photoChoice(count: number): LineOutgoingMessage {
+  return {
+    type: 'text',
+    text: 'ใช้รูปที่เพิ่งส่งทั้ง ' + count + ' รูปในเรื่องนี้ไหมครับ? เลือกภายใน 5 นาที',
+    quickReply: { items: ['ใช้รูป', 'ไม่ใช้รูป'].map(label => ({
+      type: 'action', action: { type: 'message', label, text: label },
+    })) },
+  };
 }
 
 // § เขียนได้เฉพาะใน transaction ตอน commitEffects — ห้ามเรียกจาก routeBotMessage

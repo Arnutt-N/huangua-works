@@ -390,3 +390,14 @@ describe('case-flow · handleConfirmPostback · edit round-trip', () => {
     expect(cancelled.state).toBeNull();
   });
 });
+it('แนบรูปก่อนแจ้งเฉพาะเมื่อเลือกใช้และล้างตัวเลือกทุกครั้ง', async () => {
+  const photo = { url: 'https://example.org/a.jpg', type: 'image/jpeg', size: 123 };
+  const choose = (text: string, at = 3000) => processCaseFlow(mockDb as never, text, {
+    step: 'choosePhotos', recent: [{ photo, at: 1000 }], choiceAt: 2000,
+  }, 'u', at);
+  expect((await choose('ใช้รูป', 302001)).state).toEqual({ step: 'category' });
+  expect((await choose('ตกลง')).state?.step).toBe('choosePhotos');
+  expect((await choose('ใช้รูป')).state).toEqual({ step: 'category', attachments: [photo] });
+  expect((await choose('ไม่ใช้รูป')).state).toEqual({ step: 'category' });
+  expect((await choose('ยกเลิก')).state).toBeNull();
+});
