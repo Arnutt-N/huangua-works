@@ -595,12 +595,14 @@ async function handleMessageEvent(
   }, afterCommit);
   if (!isNew) return emptyTurn(conversationId);
 
+  let image: MediaIngestResult | undefined;
   if (isMedia) {
     const ingested = preparedMedia ?? await ingestLineMedia(
       msg.id,
       undefined,
       msg.type === 'file' ? { knownSize: msg.fileSize } : {},
     );
+    if (msg.type === 'image') image = ingested;
     if (ingested.kind === 'stored') {
       await attachInboundMedia(db, messageId, conversationId, messageType, ingested.url, {
         contentType: ingested.contentType,
@@ -618,7 +620,7 @@ async function handleMessageEvent(
     return routeToStaffWhileBotDisabled(db, conversationId, afterCommit);
   }
 
-  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit, settingsScope);
+  const routed = await routeBotMessage(db, event, msg.type === 'text' ? msg.text : null, lineUserPk, conversationId, new Date(), afterCommit, settingsScope, image);
   if (routed.state !== undefined) await updateBotState(db, lineUserPk, routed.state);
   const persisted = await persistBotReplies(db, conversationId, routed.replies);
   return { replies: routed.replies, persisted, conversationId };
@@ -648,11 +650,34 @@ export async function routeBotMessage(
   now: Date = new Date(),
   afterCommit: AfterCommit = runNow,
   settingsScope?: ChatSettingsScope,
+  image?: MediaIngestResult,
 ): Promise<{ replies: LineOutgoingMessage[]; state?: CaseFlowState | null }> {
   // § ตัดสินใจ route อย่างเดียว — ห้ามเขียน botState ที่นี่ (เขียนตอน commitEffects เท่านั้น)
   //   ข้อยกเว้นเดียวคือ handoff ที่เรียก changeMode ผ่าน triggerHandoff พร้อม afterCommit
   //   (SSE ถูก defer จน commit) — ไม่ใช่ pure function ตามชื่อเดิม
   if (!text) {
+    if (event.message.type === 'image') {
+      const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
+      const state = user?.botState as CaseFlowState | null;
+      if (state?.step) {
+        const photos = state.attachments ?? [];
+        if (image?.kind !== 'stored' || !image.contentType.startsWith('image/')) {
+          return { replies: [{ type: 'text', text: 'บันทึกรูปไม่สำเร็จ กรุณาส่งรูปอีกครั้งก่อนยืนยัน' }] };
+        }
+        if (photos.some((photo) => photo.url === image.url)) {
+          return { replies: [{ type: 'text', text: 'แนบรูปนี้ไว้แล้วครับ' }] };
+        }
+        if (photos.length >= 5) {
+          return { replies: [{ type: 'text', text: 'แนบครบ 5 รูปแล้วครับ รูปล่าสุดจึงไม่ได้เพิ่มในเรื่องนี้' }] };
+        }
+        const attachments = [...photos, { url: image.url, type: image.contentType, size: image.sizeBytes }];
+        const next = state.step === 'confirm' ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"' : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
+        return {
+          state: { ...state, attachments },
+          replies: [{ type: 'text', text: 'แนบรูปแล้ว ' + attachments.length + '/5 รูป ' + next }],
+        };
+      }
+    }
     if (event.message.type === 'location') {
       const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
       const botState = user?.botState as CaseFlowState | null;

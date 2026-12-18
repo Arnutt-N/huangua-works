@@ -14,6 +14,7 @@ import {
 export type { CaseConfirmPostbackData, ConfirmEditableField };
 
 export interface CaseFlowState {
+  attachments?: { url: string; type: string; size: number }[];
   step: 'category' | 'title' | 'description' | 'location' | 'confirm';
   categoryId?: string;
   categoryName?: string;
@@ -85,7 +86,7 @@ function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
       description: state.description ?? '',
       location: state.location ?? '',
     },
-    BOT_CONSENT_NOTICE,
+    (state.attachments?.length ? 'รูปแนบ ' + state.attachments.length + ' รูป' : 'ส่งรูปเพิ่มได้สูงสุด 5 รูปก่อนยืนยัน') + '\n' + BOT_CONSENT_NOTICE,
   );
 }
 
@@ -297,6 +298,7 @@ async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: stri
     location: state.location,
     categoryId: state.categoryId,
     lineUserId,
+    attachments: state.attachments,
   });
 
   if (result.ok) {

@@ -42,8 +42,10 @@ interface PageProps {
 }
 
 function formatAge(date: Date, now: number): string {
-  const diffHours = Math.floor((now - date.getTime()) / 3_600_000);
-  if (diffHours < 1) return 'เมื่อครู่';
+  const diffMinutes = Math.floor((now - date.getTime()) / 60_000);
+  if (diffMinutes < 1) return 'เมื่อครู่';
+  if (diffMinutes < 60) return `${diffMinutes} นาที`;
+  const diffHours = Math.floor(diffMinutes / 60);
   if (diffHours < 24) return `${diffHours} ชม.`;
   return `${Math.floor(diffHours / 24)} วัน`;
 }
