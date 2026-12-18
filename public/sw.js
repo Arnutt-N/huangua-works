@@ -41,6 +41,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
+  // § ให้เบราว์เซอร์โหลดรูปต่างโดเมนเอง และไม่เก็บ URL ลงนามไว้ในแคชของ Service Worker
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+
   // ไม่แคช API routes, Auth endpoints หรือหน้าแอดมิน (/admin) ที่มีข้อมูลส่วนบุคคล (PII)
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/admin')) {
     return;
