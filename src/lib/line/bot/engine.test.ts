@@ -306,3 +306,15 @@ describe('handleEvent (transport ถูก inject — ไม่ยิง LINE �
     expect((replies[0] as { messages: Array<{ type: string }> }).messages[0]!.type).toBe('flex');
   });
 });
+
+it('รับรูปเฉพาะระหว่างแจ้งเรื่อง ป้องกันรูปซ้ำและคงขั้นตอนเดิม', async () => {
+  const photo = { kind: 'stored' as const, url: 'https://example.org/media/line-inbound/test.jpg', contentType: 'image/jpeg', sizeBytes: 123 };
+  const receive = (botState: unknown) => {
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState }] }) }) }) } as never;
+    return routeBotMessage(db, makeEvent(null, 'image'), null, 'u', 'c', new Date(), undefined, undefined, photo);
+  };
+  expect((await receive(null)).state).toBeUndefined();
+  const result = await receive({ step: 'confirm' });
+  expect(result.state).toEqual({ step: 'confirm', attachments: [{ url: photo.url, type: 'image/jpeg', size: 123 }] });
+  expect((await receive(result.state)).state).toBeUndefined();
+});
