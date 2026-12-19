@@ -46,7 +46,7 @@ export interface DeliveryOutcome {
  * § ตัดสินสถานะแถวจากผลรอบนี้ร่วมกับผลสุดท้ายที่เก็บไว้:
  *   - มีช่องทางที่ยัง retry ได้ → pending (retry เฉพาะช่องที่ยังไม่ settled)
  *   - ไม่มีเหลือและมี permanent_failure → failed พร้อมสาเหตุ
- *   - ที่เหลือ → sent
+ *   - ที่เหลือต้องมีหลักฐานว่าส่งสำเร็จอย่างน้อยหนึ่งช่องทาง รวมถึงรอบก่อน
  *   ช่องที่ขอส่งแต่ไม่มีผลกลับมาถือเป็น retryable ไม่ใช่สำเร็จ
  */
 export function decideOutcome(
@@ -79,6 +79,9 @@ export function decideOutcome(
   }
   if (permanent.length > 0) {
     return { status: 'failed', retry: false, error: permanent.join('; '), settlements };
+  }
+  if (!NOTIFY_CHANNELS.some((channel) => settlements[channel]?.state === 'sent')) {
+    return { status: 'failed', retry: false, error: 'ไม่มีช่องทางที่ส่งสำเร็จ', settlements };
   }
   return { status: 'sent', retry: false, settlements };
 }

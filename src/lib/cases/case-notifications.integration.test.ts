@@ -340,6 +340,25 @@ describe('case notification outbox · ฐานจริง', () => {
     expect(stuckRow!.attempts).toBeGreaterThan(0);
   });
 
+  it('ข้ามทุกช่องทาง → เก็บเหตุผลและนับเป็น failed โดยไม่ส่งซ้ำ', async () => {
+    const db = await getDb();
+    notifyControl.deliveries = [{ status: 'skipped' }, { status: 'skipped' }];
+    const payload = input({ title: `all-skipped ${RUN}`, cid: `96${RUN}`.slice(0, 13).padEnd(13, '0') });
+    const first = await db.transaction((tx) => createCaseInTx(tx, payload));
+    if (!first.ok) throw new Error('สร้างเรื่องทดสอบไม่สำเร็จ');
+    createdCaseIds.push(first.caseId);
+
+    expect(await dispatchPendingCaseNotifications()).toMatchObject({ failed: 1, sent: 0, pending: 0 });
+    const [row] = await db.select().from(caseNotifications).where(eq(caseNotifications.caseId, first.caseId));
+    expect(row).toMatchObject({
+      status: 'failed',
+      lastError: 'ไม่มีช่องทางที่ส่งสำเร็จ',
+      nextAttemptAt: null,
+      sentChannels: { telegram: { state: 'skipped' }, discord: { state: 'skipped' } },
+    });
+    expect(await dispatchPendingCaseNotifications()).toMatchObject({ failed: 0, sent: 0, pending: 0 });
+  });
+
   it('ส่งสำเร็จบางช่องทาง (หนึ่ง sent หนึ่ง skipped) → sent', async () => {
     const db = await getDb();
     notifyControl.deliveries = [
