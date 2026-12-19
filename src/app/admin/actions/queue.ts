@@ -70,37 +70,35 @@ export async function updateQueueBooking(
     return { error: 'บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่', success: undefined };
   }
 
-  // § Non-blocking LINE notification dispatch เมื่อแอดมินเปลี่ยนสถานะคิว
+  // § รอให้การส่งและอัปเดตสถานะ LINE จบก่อนคืนผล — บน Vercel serverless การปล่อย promise
+  //   แบบไม่ await เสี่ยง runtime หยุดก่อนส่งหรือก่อนเขียนสถานะลงฐาน (ตรงกับ changeStatus ของเรื่อง)
   if (booking.lineUserIdEnc) {
-    sendQueueBookingStatusUpdate(
-      {
-        id: booking.id,
-        fullName: booking.fullName,
-        phoneNumber: booking.phoneNumber,
-        category: booking.category as QueueCategory,
-        serviceType: booking.serviceType,
-        bookingDate: booking.bookingDate,
-        slot: booking.slot,
-        note: booking.note,
-        lineUserIdEnc: booking.lineUserIdEnc,
-      },
-      status,
-      adminNote,
-    )
-      .then(async (sent) => {
-        try {
-          await db
-            .update(queueBookings)
-            .set({
-              lineNotificationStatus: sent ? 'sent' : 'failed',
-              lineNotificationAt: new Date(),
-            })
-            .where(eq(queueBookings.id, id));
-        } catch (err) {
-          console.warn('[admin-queue] failed to update notification status', err);
-        }
-      })
-      .catch((err) => console.warn('[admin-queue] failed to send LINE status notification', err));
+    try {
+      const sent = await sendQueueBookingStatusUpdate(
+        {
+          id: booking.id,
+          fullName: booking.fullName,
+          phoneNumber: booking.phoneNumber,
+          category: booking.category as QueueCategory,
+          serviceType: booking.serviceType,
+          bookingDate: booking.bookingDate,
+          slot: booking.slot,
+          note: booking.note,
+          lineUserIdEnc: booking.lineUserIdEnc,
+        },
+        status,
+        adminNote,
+      );
+      await db
+        .update(queueBookings)
+        .set({
+          lineNotificationStatus: sent ? 'sent' : 'failed',
+          lineNotificationAt: new Date(),
+        })
+        .where(eq(queueBookings.id, id));
+    } catch (err) {
+      console.warn('[admin-queue] failed to send LINE status notification', err);
+    }
   }
 
   revalidatePath('/admin/queue');

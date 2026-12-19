@@ -335,4 +335,97 @@ describe('POST /api/queue', () => {
     expect(data.success).toBe(true);
     expect(mockInsert).toHaveBeenCalled();
   });
+
+  it('รอให้ LINE confirmation และการเขียนสถานะ sent เสร็จก่อนคืน HTTP 201 (กัน Vercel freeze)', async () => {
+    let callCount = 0;
+    const setCalls: Record<string, unknown>[] = [];
+    const mockInsert = vi.fn().mockResolvedValue(undefined);
+    const mockUpdate = vi.fn().mockImplementation(() => ({
+      set: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+        setCalls.push(payload);
+        return {
+          where: vi.fn().mockReturnValue({
+            returning: vi.fn().mockResolvedValue([{ id: 'b-test' }]),
+          }),
+        };
+      }),
+    }));
+    const mockDb = {
+      select: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) return Promise.resolve([{ count: 0 }]);
+        if (callCount === 2) return { limit: vi.fn().mockResolvedValue([]) };
+        return { limit: vi.fn().mockResolvedValue([{ name: 'หมู่ 3 บ้านลาดสระบัว' }]) };
+      }),
+      insert: vi.fn().mockReturnValue({ values: mockInsert }),
+      update: mockUpdate,
+      transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb)),
+    };
+    vi.mocked(getDb).mockResolvedValue(mockDb as any);
+    vi.mocked(sendQueueBookingConfirmation).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return 'sent';
+    });
+
+    const cookieVal = createLiffSessionValue('Utestuser123');
+    const req = new NextRequest('http://localhost:3000/api/queue', {
+      method: 'POST',
+      body: JSON.stringify(validPayload),
+      headers: {
+        'Content-Type': 'application/json',
+        cookie: `${LIFF_SESSION_COOKIE}=${cookieVal}`,
+      },
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(201);
+    expect(sendQueueBookingConfirmation).toHaveBeenCalledTimes(1);
+    expect(setCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ lineNotificationStatus: 'sent' }),
+      ]),
+    );
+  });
+
+  it('ยังคืน HTTP 201 แม้ sendQueueBookingConfirmation จะ reject', async () => {
+    let callCount = 0;
+    const mockInsert = vi.fn().mockResolvedValue(undefined);
+    const mockUpdate = vi.fn().mockImplementation(() => ({
+      set: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: 'b-test' }]),
+        }),
+      }),
+    }));
+    const mockDb = {
+      select: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) return Promise.resolve([{ count: 0 }]);
+        if (callCount === 2) return { limit: vi.fn().mockResolvedValue([]) };
+        return { limit: vi.fn().mockResolvedValue([{ name: 'หมู่ 3 บ้านลาดสระบัว' }]) };
+      }),
+      insert: vi.fn().mockReturnValue({ values: mockInsert }),
+      update: mockUpdate,
+      transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb)),
+    };
+    vi.mocked(getDb).mockResolvedValue(mockDb as any);
+    vi.mocked(sendQueueBookingConfirmation).mockRejectedValueOnce(new Error('LINE push error'));
+
+    const cookieVal = createLiffSessionValue('Utestuser123');
+    const req = new NextRequest('http://localhost:3000/api/queue', {
+      method: 'POST',
+      body: JSON.stringify(validPayload),
+      headers: {
+        'Content-Type': 'application/json',
+        cookie: `${LIFF_SESSION_COOKIE}=${cookieVal}`,
+      },
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(201);
+  });
 });
