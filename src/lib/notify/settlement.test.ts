@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { decideOutcome, readSettlements, unsettledChannels } from './settlement';
 
 describe('decideOutcome', () => {
+  it('ข้ามทั้งสองช่องทาง → failed และไม่ส่งซ้ำแม้กู้ผลจากรอบก่อน', () => {
+    const result = decideOutcome({}, ['telegram', 'discord'], [
+      { channel: 'telegram', status: 'skipped' },
+      { channel: 'discord', status: 'skipped' },
+    ]);
+    expect(result).toMatchObject({ status: 'failed', retry: false, error: 'ไม่มีช่องทางที่ส่งสำเร็จ' });
+    expect(unsettledChannels(result.settlements)).toEqual([]);
+    expect(decideOutcome(result.settlements, [], [])).toEqual(result);
+  });
+
+  it('รอบก่อนส่งสำเร็จแล้วและรอบนี้ข้ามช่องที่เหลือ → sent', () => {
+    const previous = readSettlements(['telegram']);
+    const result = decideOutcome(previous, ['discord'], [{ channel: 'discord', status: 'skipped' }]);
+    expect(result).toMatchObject({ status: 'sent', retry: false });
+  });
+
   it('discord ล้มถาวร + telegram 503 → pending เก็บ permanent ของ discord ไว้ และ retry เฉพาะ telegram', () => {
     const first = decideOutcome({}, ['telegram', 'discord'], [
       { channel: 'discord', status: 'failed', retryable: false, error: 'HTTP 400' },
