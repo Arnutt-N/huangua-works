@@ -21,5 +21,11 @@ export async function resetRateLimits(...keys: string[]): Promise<void> {
     token: process.env.UPSTASH_REDIS_REST_TOKEN || 'local-dev-token-0123456789',
   });
 
-  await redis.del(...keys);
+  // § Next dev ที่ผูกกับ IPv4 เห็น 127.0.0.1 แม้ Playwright เปิด localhost
+  const localKeys = keys.flatMap((key) =>
+    key.endsWith(':' + E2E_CLIENT_IP)
+      ? [key, key.slice(0, -E2E_CLIENT_IP.length) + '127.0.0.1']
+      : [key],
+  );
+  await redis.del(...localKeys);
 }
