@@ -237,64 +237,74 @@ export async function POST(req: NextRequest) {
     throw error;
   }
 
-  // § Non-blocking LINE notification dispatch (ไม่บล็อกหรือ rollback HTTP response หาก LINE ล้มเหลว)
+  // § รอให้การส่งแจ้งเตือนและการเขียนสถานะลงฐานจบก่อนคืน HTTP 201 — บน Vercel serverless
+  //   การปล่อย promise แบบไม่ await ทำให้ runtime หยุด process หลัง claim เป็น 'sending'
+  //   ก่อนเขียน 'sent' จน cron queue-notify รอบถัดไปดึงไปส่งซ้ำ (พบจริงจาก QA1028 รอบ 23:22/23:30)
+  //   ทั้งสองงานห่อ try/catch แยกกัน จึงไม่ทำให้การจองล้มเหลวหรือ rollback HTTP 201
+  const pendingNotifications: Promise<unknown>[] = [];
+
   // § F-014: claim แถวก่อนส่งด้วย transition pending → sending — ถ้า cron รับช่วงไปก่อนแล้ว
   //   (status ไม่ใช่ pending) ทางนี้ไม่ส่งซ้ำ และ write-back ไม่ทับผลของ worker ที่ชนะ
   if (lineUserIdEnc) {
-    void (async () => {
-      try {
-        const claimed = await db
-          .update(queueBookings)
-          .set({
-            lineNotificationStatus: 'sending',
-            lineNotificationAttempts: sql`${queueBookings.lineNotificationAttempts} + 1`,
-            lineNotificationAt: new Date(),
-          })
-          .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'pending')))
-          .returning({ id: queueBookings.id });
-        if (claimed.length === 0) return;
-        const result = await sendQueueBookingConfirmation({
-          id,
-          fullName,
-          phoneNumber,
-          category,
-          serviceType,
-          bookingDate,
-          slot,
-          note,
-          villageName,
-          lineUserIdEnc,
-        });
-        // § write-back ชุดเดียวกับ worker: disabled คืน pending ไม่เผา attempts (คืน attempts ที่ claim เพิ่ม)
-        //   และ fence ด้วย attempts ที่ claim นี้ตั้ง กัน POST ที่ค้างนานเขียนทับ reclaim ของ cron
-        await db
-          .update(queueBookings)
-          .set({
-            lineNotificationStatus: result === 'sent' ? 'sent' : result === 'disabled' ? 'pending' : 'failed',
-            ...(result === 'disabled' ? { lineNotificationAttempts: 0 } : {}),
-            lineNotificationAt: new Date(),
-          })
-          .where(and(
-            eq(queueBookings.id, id),
-            eq(queueBookings.lineNotificationStatus, 'sending'),
-            eq(queueBookings.lineNotificationAttempts, 1),
-          ));
-      } catch (err) {
-        console.warn('[queue-api] confirmation dispatch failed', err);
-      }
-    })();
+    pendingNotifications.push(
+      (async () => {
+        try {
+          const claimed = await db
+            .update(queueBookings)
+            .set({
+              lineNotificationStatus: 'sending',
+              lineNotificationAttempts: sql`${queueBookings.lineNotificationAttempts} + 1`,
+              lineNotificationAt: new Date(),
+            })
+            .where(and(eq(queueBookings.id, id), eq(queueBookings.lineNotificationStatus, 'pending')))
+            .returning({ id: queueBookings.id });
+          if (claimed.length === 0) return;
+          const result = await sendQueueBookingConfirmation({
+            id,
+            fullName,
+            phoneNumber,
+            category,
+            serviceType,
+            bookingDate,
+            slot,
+            note,
+            villageName,
+            lineUserIdEnc,
+          });
+          // § write-back ชุดเดียวกับ worker: disabled คืน pending ไม่เผา attempts (คืน attempts ที่ claim เพิ่ม)
+          //   และ fence ด้วย attempts ที่ claim นี้ตั้ง กัน POST ที่ค้างนานเขียนทับ reclaim ของ cron
+          await db
+            .update(queueBookings)
+            .set({
+              lineNotificationStatus: result === 'sent' ? 'sent' : result === 'disabled' ? 'pending' : 'failed',
+              ...(result === 'disabled' ? { lineNotificationAttempts: 0 } : {}),
+              lineNotificationAt: new Date(),
+            })
+            .where(and(
+              eq(queueBookings.id, id),
+              eq(queueBookings.lineNotificationStatus, 'sending'),
+              eq(queueBookings.lineNotificationAttempts, 1),
+            ));
+        } catch (err) {
+          console.warn('[queue-api] confirmation dispatch failed', err);
+        }
+      })(),
+    );
   }
 
-  // § Non-blocking Staff notification dispatch (แจ้งเตือนเจ้าหน้าที่ผ่าน Telegram/Discord)
-  notifyNewQueueBooking({
-    bookingId: id,
-    categoryLabel: QUEUE_CATEGORY_LABELS[category],
-    serviceType,
-    dateTh: thaiDate(bookingDate),
-    slotLabel: QUEUE_SLOT_LABELS[slot],
-    villageName,
-    note: note || null,
-  }).catch((err) => console.warn('[queue-api] staff notification dispatch failed', err));
+  pendingNotifications.push(
+    notifyNewQueueBooking({
+      bookingId: id,
+      categoryLabel: QUEUE_CATEGORY_LABELS[category],
+      serviceType,
+      dateTh: thaiDate(bookingDate),
+      slotLabel: QUEUE_SLOT_LABELS[slot],
+      villageName,
+      note: note || null,
+    }).catch((err) => console.warn('[queue-api] staff notification dispatch failed', err)),
+  );
+
+  await Promise.allSettled(pendingNotifications);
 
   return NextResponse.json(
     {

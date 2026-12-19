@@ -5,6 +5,7 @@ import { pushMessage } from '@/lib/line/client';
 import { decryptLineId } from '@/lib/line/identity';
 import { getChatSetting } from '@/lib/line/settings';
 import type { LineOutgoingMessage } from '@/lib/line/types';
+import { HUA_NGUA_VILLAGES } from '@/app/queue/villages';
 import { formatThaiDateLong } from '@/lib/thai-date';
 import {
   QUEUE_BOOKING_STATUS_LABELS,
@@ -404,6 +405,9 @@ export async function dispatchPendingQueueBookingNotifications(
         const enabled = await getChatSetting('line_notify_enabled');
         if (!enabled) disabled = true;
         if (enabled) {
+          const villageName = booking.villageId
+            ? (HUA_NGUA_VILLAGES.find((v) => v.id === booking.villageId)?.name ?? null)
+            : null;
           const message = buildQueueConfirmationMessage({
             id: booking.id,
             fullName: booking.fullName,
@@ -413,6 +417,7 @@ export async function dispatchPendingQueueBookingNotifications(
             bookingDate: booking.bookingDate,
             slot: booking.slot,
             note: booking.note,
+            villageName,
             lineUserIdEnc: booking.lineUserIdEnc,
           });
           await pushMessage(rawLineId, [message]);

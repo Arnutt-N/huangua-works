@@ -254,6 +254,24 @@ describe('F-014 · dispatchPendingQueueBookingNotifications — outbox worker', 
     expect(result).toEqual({ sent: 0, failed: 0, pending: 0, skipped: 0 });
     expect(pushMessage).not.toHaveBeenCalled();
   });
+
+  it('แปลง villageId เป็น villageName ใน Flex message รอบ cron', async () => {
+    const { db } = stubDb([
+      {
+        id: 'b-village', fullName: 'สมชาย', phoneNumber: '0812345678', category: 'technician',
+        serviceType: 'ไฟฟ้าสาธารณะดับ', bookingDate: '2026-12-25', slot: 'slot_1', note: null,
+        villageId: '46070203', lineUserIdEnc: 'enc', lineNotificationAttempts: 1,
+      },
+    ]);
+    vi.mocked(getDb).mockResolvedValue(db as never);
+
+    const result = await dispatchPendingQueueBookingNotifications();
+
+    expect(result.sent).toBe(1);
+    expect(pushMessage).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify(vi.mocked(pushMessage).mock.calls[0]?.[1]);
+    expect(serialized).toContain('หมู่ 3 บ้านลาดสระบัว');
+  });
 });
 
 });

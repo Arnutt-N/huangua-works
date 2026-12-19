@@ -163,4 +163,71 @@ describe('updateQueueBooking server action', () => {
     const result = await updateQueueBooking({ error: null }, formData);
     expect(result.error).toContain('ถูกเปลี่ยนแปลงไปแล้วโดยผู้อื่น');
   });
+
+  it('รอให้ LINE status update และการเขียนสถานะ sent เสร็จก่อนคืนผล (กัน Vercel freeze)', async () => {
+    const setCalls: Record<string, unknown>[] = [];
+    const mockUpdate = vi.fn().mockImplementation(() => ({
+      set: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+        setCalls.push(payload);
+        return {
+          where: vi.fn().mockReturnValue({
+            returning: vi.fn().mockResolvedValue([{ id: '11111111-1111-4111-8111-111111111111' }]),
+          }),
+        };
+      }),
+    }));
+    const mockDb = {
+      select: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        limit: vi.fn().mockResolvedValue([sampleBooking]),
+      }),
+      update: mockUpdate,
+    };
+    vi.mocked(getDb).mockResolvedValue(mockDb as any);
+    vi.mocked(sendQueueBookingStatusUpdate).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return true;
+    });
+
+    const formData = new FormData();
+    formData.append('id', '11111111-1111-4111-8111-111111111111');
+    formData.append('status', 'confirmed');
+
+    const result = await updateQueueBooking({ error: null }, formData);
+    expect(result.error).toBeNull();
+    expect(setCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ lineNotificationStatus: 'sent' }),
+      ]),
+    );
+  });
+
+  it('ยังคืน success แม้ sendQueueBookingStatusUpdate จะ reject', async () => {
+    const mockUpdate = vi.fn().mockReturnValue({
+      set: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: '11111111-1111-4111-8111-111111111111' }]),
+        }),
+      }),
+    });
+    const mockDb = {
+      select: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        limit: vi.fn().mockResolvedValue([sampleBooking]),
+      }),
+      update: mockUpdate,
+    };
+    vi.mocked(getDb).mockResolvedValue(mockDb as any);
+    vi.mocked(sendQueueBookingStatusUpdate).mockRejectedValueOnce(new Error('LINE push error'));
+
+    const formData = new FormData();
+    formData.append('id', '11111111-1111-4111-8111-111111111111');
+    formData.append('status', 'confirmed');
+
+    const result = await updateQueueBooking({ error: null }, formData);
+    expect(result.error).toBeNull();
+    expect(result.success).toContain('ยืนยันแล้ว');
+  });
 });
