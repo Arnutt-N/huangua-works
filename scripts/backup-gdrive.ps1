@@ -1,14 +1,14 @@
 ﻿# backup-gdrive.ps1 — สำรอง PostgreSQL แบบเข้ารหัส AES-256 และอัปโหลดขึ้น Google Drive (rclone)
 #
 # ตัวแปรสภาพแวดล้อมที่ต้องตั้งก่อนรัน:
-#   DATABASE_URL          (required) Supabase Session Pooler พอร์ต 5432
+#   DATABASE_URL          (required) Supabase Session Pooler พอร์ต 5432 (ใช้ username รูปแบบ postgres.<project_ref>)
 #   BACKUP_PASSPHRASE     (required) รหัสผ่านเข้ารหัสไฟล์สำรอง (ห้าม hardcode ในสคริปต์)
 #   BACKUP_DIR            (optional) โฟลเดอร์เก็บไฟล์ในเครื่อง (default: .\backups)
 #   BACKUP_REMOTE         (optional) rclone remote path (default: gdrive:huangua-works-backups)
 #   BACKUP_RETENTION_DAYS (optional) จำนวนวันเก็บรายวัน (default: 7)
 #
 # ตัวอย่างการใช้งาน:
-#   $env:DATABASE_URL = "postgresql://..."
+#   $env:DATABASE_URL = "postgresql://postgres.<project_ref>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
 #   $env:BACKUP_PASSPHRASE = "<strong-passphrase>"
 #   powershell -ExecutionPolicy Bypass -File .\scripts\backup-gdrive.ps1
 
@@ -45,14 +45,27 @@ try {
   Write-Host "[$(Get-Date -Format 's')] Starting pg_dump (--schema=public) via postgres:17-alpine..."
   $env:SRC_DB_URL = $env:DATABASE_URL
   & docker run --rm --dns 1.1.1.1 -e SRC_DB_URL -v "${BackupDir}:/backup" postgres:17-alpine `
-    sh -ec "pg_dump `"`$SRC_DB_URL`" --schema=public --no-owner --no-privileges --clean --if-exists --no-tablespaces | gzip -9 > `"/backup/$BaseName.sql.gz`""
+    sh -ec "pg_dump `"`$SRC_DB_URL`" --schema=public --no-owner --no-privileges --clean --if-exists --no-tablespaces -f /tmp/dump.sql && gzip -9 -c /tmp/dump.sql > `"/backup/$BaseName.sql.gz`" && rm -f /tmp/dump.sql"
   if ($LASTEXITCODE -ne 0) {
     throw "pg_dump failed with exit code $LASTEXITCODE"
   }
+  if (-not (Test-Path $PlainGzPath) -or (Get-Item $PlainGzPath).Length -lt 100) {
+    throw "pg_dump produced an empty or missing archive: $PlainGzPath"
+  }
 
   Write-Host "[$(Get-Date -Format 's')] Encrypting backup with OpenSSL AES-256-CBC (PBKDF2) via WSL..."
-  $WslPlain = (& wsl wslpath -a $PlainGzPath).Trim()
-  $WslEnc = (& wsl wslpath -a $EncPath).Trim()
+  $PlainFwd = $PlainGzPath -replace '\\', '/'
+  $EncFwd = $EncPath -replace '\\', '/'
+  $WslPlainRaw = (& wsl wslpath -a $PlainFwd)
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($WslPlainRaw)) {
+    throw "wslpath failed for: $PlainGzPath"
+  }
+  $WslEncRaw = (& wsl wslpath -a $EncFwd)
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($WslEncRaw)) {
+    throw "wslpath failed for: $EncPath"
+  }
+  $WslPlain = $WslPlainRaw.Trim()
+  $WslEnc = $WslEncRaw.Trim()
   $env:WSLENV = 'BACKUP_PASSPHRASE/u'
   & wsl /usr/bin/openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:BACKUP_PASSPHRASE -in $WslPlain -out $WslEnc
   if ($LASTEXITCODE -ne 0) {

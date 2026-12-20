@@ -108,7 +108,7 @@ sha256sum -c backups/huangua-YYYYMMDD-HHMMSS.sql.gz.sha256
 
 ```powershell
 # ต้องเปิด Docker Desktop และมี rclone remote ชื่อ gdrive:
-$env:DATABASE_URL = "postgresql://<user>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
+$env:DATABASE_URL = "postgresql://postgres.<project_ref>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
 $env:BACKUP_PASSPHRASE = "<strong-passphrase>"
 powershell -ExecutionPolicy Bypass -File .\scripts\backup-gdrive.ps1
 ```
