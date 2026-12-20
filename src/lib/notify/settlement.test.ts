@@ -2,14 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { decideOutcome, readSettlements, unsettledChannels } from './settlement';
 
 describe('decideOutcome', () => {
-  it('ข้ามทั้งสองช่องทาง → failed และไม่ส่งซ้ำแม้กู้ผลจากรอบก่อน', () => {
-    const result = decideOutcome({}, ['telegram', 'discord'], [
+  it('ข้ามทุกช่องทาง → failed และไม่ส่งซ้ำแม้กู้ผลจากรอบก่อน', () => {
+    const result = decideOutcome({}, ['telegram', 'discord', 'line_oa'], [
       { channel: 'telegram', status: 'skipped' },
       { channel: 'discord', status: 'skipped' },
+      { channel: 'line_oa', status: 'skipped' },
     ]);
     expect(result).toMatchObject({ status: 'failed', retry: false, error: 'ไม่มีช่องทางที่ส่งสำเร็จ' });
     expect(unsettledChannels(result.settlements)).toEqual([]);
     expect(decideOutcome(result.settlements, [], [])).toEqual(result);
+  });
+
+  it('line_oa sent + telegram/discord skipped → sent', () => {
+    const result = decideOutcome({}, ['telegram', 'discord', 'line_oa'], [
+      { channel: 'telegram', status: 'skipped' },
+      { channel: 'discord', status: 'skipped' },
+      { channel: 'line_oa', status: 'sent' },
+    ]);
+    expect(result).toMatchObject({ status: 'sent', retry: false });
   });
 
   it('รอบก่อนส่งสำเร็จแล้วและรอบนี้ข้ามช่องที่เหลือ → sent', () => {
@@ -25,7 +35,7 @@ describe('decideOutcome', () => {
     ]);
     expect(first.status).toBe('pending');
     expect(first.settlements.discord).toEqual({ state: 'permanent_failure', error: 'discord: HTTP 400' });
-    expect(unsettledChannels(first.settlements)).toEqual(['telegram']);
+    expect(unsettledChannels(first.settlements)).toEqual(['telegram', 'line_oa']);
     expect(first.error).toContain('telegram: HTTP 503');
     expect(first.error).toContain('discord: HTTP 400');
   });

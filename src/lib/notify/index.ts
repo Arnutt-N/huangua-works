@@ -1,5 +1,6 @@
 import { sendTelegram } from './telegram';
 import { sendDiscord } from './discord';
+import { sendLineOa } from './line-oa';
 import type { NotifyChannel, NotifyDelivery, NotifyPayload } from './types';
 
 export type {
@@ -11,6 +12,7 @@ export type {
 } from './types';
 export { sendTelegram } from './telegram';
 export { sendDiscord } from './discord';
+export { sendLineOa } from './line-oa';
 
 /**
  * ส่งการแจ้งเตือนไปทุก channel ที่ตั้งค่า env ไว้ (fail-open)
@@ -28,6 +30,7 @@ export async function sendNotification(payload: NotifyPayload, only?: NotifyChan
   const channels = [
     { channel: 'telegram', send: sendTelegram },
     { channel: 'discord', send: sendDiscord },
+    { channel: 'line_oa', send: sendLineOa },
   ] as const;
 
   if (process.env.NODE_ENV === 'test' && process.env.NOTIFY_ENABLE_IN_TEST !== 'true') {

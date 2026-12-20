@@ -104,6 +104,25 @@ sha256sum -c backups/huangua-YYYYMMDD-HHMMSS.sql.gz.sha256
 4. **พื้นที่เก็บนอกเครื่อง (ฟรี):** ใช้ `rclone` ซิงก์เฉพาะไฟล์ `.enc` และ `.sha256` ไปยัง Cloudflare R2 free tier (10 GB/เดือน) หรือ Google Drive / OneDrive เก็บรายวัน 7 วัน และสำเนารายเดือน 1 ปี
 5. **การกำกับดูแล PDPA:** การ restore ต้องได้รับอนุมัติจากเจ้าของระบบหรือ DPO, ต้องตรวจ `SELECT current_database(), current_user;` ก่อนรัน `psql` เสมอ และต้องลบไฟล์ dump ชั่วคราวทันทีหลังตรวจสอบเสร็จ
 
+### รันสำรองขึ้น Google Drive แบบ manual ด้วย `scripts/backup-gdrive.ps1`
+
+```powershell
+# ต้องเปิด Docker Desktop และมี rclone remote ชื่อ gdrive:
+$env:DATABASE_URL = "postgresql://<user>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
+$env:BACKUP_PASSPHRASE = "<strong-passphrase>"
+powershell -ExecutionPolicy Bypass -File .\scripts\backup-gdrive.ps1
+```
+
+- สคริปต์สร้างไฟล์ `.sql.gz.enc` + `.sha256` อัปโหลดเฉพาะไฟล์เข้ารหัสขึ้น `gdrive:huangua-works-backups/daily` (และ `monthly` ทุกวันที่ 1)
+- ลบไฟล์ `.sql.gz` ที่ยังไม่เข้ารหัสทิ้งอัตโนมัติใน `finally`
+- ยังไม่ตั้ง Windows Task Scheduler ตามความต้องการของผู้ดูแลระบบ
+
+### ถอดรหัสไฟล์สำรองก่อน restore
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -in backups/huangua-YYYYMMDD-HHMMSS.sql.gz.enc -out backups/huangua-YYYYMMDD-HHMMSS.sql.gz
+```
+
 ## บันทึกผลการซ้อมกู้คืนจริง (20 ธ.ค. 2569 เวลาไทย)
 
 ซ้อม `pg_dump` จาก Production (read-only ผ่าน Supabase Session Pooler พอร์ต `5432`) และกู้คืนด้วย `psql -v ON_ERROR_STOP=1` ลง container ชั่วคราว `postgres:17-alpine` ฐานแยก `huangua_restore_drill` (Docker `29.4.3`, `--dns 1.1.1.1`):
