@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { caseStatusFlex, faqMenuFlex, handoffNotifyFlex, caseConfirmFlex, parseConfirmPostback, type CaseConfirmSummary } from './flex';
+import {
+  caseStatusFlex,
+  contactFlex,
+  faqMenuFlex,
+  handoffNotifyFlex,
+  caseConfirmFlex,
+  parseConfirmPostback,
+  FLEX_THEME,
+  type CaseConfirmSummary,
+} from './flex';
 import type { LineOutgoingMessage } from '../types';
 
 type FlexMsg = Extract<LineOutgoingMessage, { type: 'flex' }>;
@@ -25,13 +34,34 @@ describe('caseStatusFlex', () => {
     expect(msg.altText).toContain('รับเรื่องแล้ว');
   });
 
-  it('uses bubble container structure', () => {
+  it('uses bubble container structure with single #134895 header, single-line status, and unified contact button', () => {
+    const statuses = ['pending', 'received', 'reviewing', 'assigned', 'in_progress', 'done', 'closed', 'rejected'];
+    for (const s of statuses) {
+      const msg = asFlex(caseStatusFlex('HN123456789', s, 'ถนนพัง'));
+      const header = msg.contents.header as Record<string, unknown>;
+      expect(header.backgroundColor).toBe(FLEX_THEME.headerBg);
+    }
+
     const msg = asFlex(caseStatusFlex('HN123456789', 'received', 'ถนนพัง'));
     const contents = msg.contents as Record<string, unknown>;
     expect(contents.type).toBe('bubble');
     expect(contents).toHaveProperty('header');
     expect(contents).toHaveProperty('body');
     expect(contents).toHaveProperty('footer');
+
+    const headerStr = JSON.stringify(contents.header);
+    expect(headerStr).toContain('สถานะปัจจุบัน: รับเรื่องแล้ว');
+    expect(headerStr).not.toContain('กองช่าง อบต.หัวงัว');
+
+    const bodyStr = JSON.stringify(contents.body);
+    expect(bodyStr).not.toContain('ความคืบหน้า');
+
+    const footerButtons = (contents.footer as { contents: Array<{ action: Record<string, unknown> }> }).contents;
+    expect(footerButtons[0]?.action).toEqual({
+      type: 'message',
+      label: 'ติดต่อกองช่าง',
+      text: 'ติดต่อกองช่าง',
+    });
   });
 
   it('embeds the title in the body contents', () => {
@@ -53,12 +83,95 @@ describe('caseStatusFlex', () => {
       expect(msg.altText).not.toContain(s + ':');
     }
   });
+
+  it('keeps timeline circle (12px) and line (2px) geometry identical across statuses and applies past/current/future colors', () => {
+    for (const s of ['received', 'in_progress', 'done', 'rejected']) {
+      const msg = asFlex(caseStatusFlex('HN123456789', s, 'ถนนพัง'));
+      const bodyContents = (msg.contents.body as { contents: Array<Record<string, unknown>> }).contents;
+      const rows = bodyContents.filter((c) => c.type === 'box');
+      expect(rows.length).toBeGreaterThan(0);
+
+      for (const row of rows) {
+        const cols = row.contents as Array<Record<string, unknown>>;
+        const railItems = (cols[1] as { contents: Array<Record<string, unknown>> }).contents;
+        const [topLine, circle, bottomLine] = railItems;
+        expect(topLine).toMatchObject({ width: '2px', height: '6px', flex: 0 });
+        expect(circle).toMatchObject({ width: '12px', height: '12px', borderWidth: '2px', flex: 0 });
+        expect(bottomLine).toMatchObject({ width: '2px', flex: 1 });
+      }
+    }
+
+    const inProgress = asFlex(caseStatusFlex('HN123456789', 'in_progress', 'ถนนพัง'));
+    const rows = (inProgress.contents.body as { contents: Array<Record<string, unknown>> }).contents.filter(
+      (c) => c.type === 'box',
+    );
+    expect(rows).toHaveLength(4);
+
+    const inspectRow = (row: Record<string, unknown>) => {
+      const cols = row.contents as Array<Record<string, unknown>>;
+      const stepText = ((cols[0] as { contents: Array<Record<string, unknown>> }).contents[0])!;
+      const railItems = (cols[1] as { contents: Array<Record<string, unknown>> }).contents;
+      const labelText = ((cols[2] as { contents: Array<Record<string, unknown>> }).contents[0])!;
+      return {
+        stepColor: stepText.color,
+        circleBg: railItems[1]!.backgroundColor,
+        circleBorder: railItems[1]!.borderColor,
+        bottomLineColor: railItems[2]!.backgroundColor,
+        labelColor: labelText.color,
+        labelWeight: labelText.weight,
+      };
+    };
+
+    expect(inspectRow(rows[0]!)).toMatchObject({
+      stepColor: FLEX_THEME.pastText,
+      circleBg: FLEX_THEME.pastNode,
+      circleBorder: FLEX_THEME.pastNode,
+      bottomLineColor: FLEX_THEME.pastNode,
+      labelColor: FLEX_THEME.pastText,
+      labelWeight: 'regular',
+    });
+    expect(inspectRow(rows[1]!)).toMatchObject({
+      stepColor: FLEX_THEME.pastText,
+      circleBg: FLEX_THEME.pastNode,
+      circleBorder: FLEX_THEME.pastNode,
+      bottomLineColor: FLEX_THEME.pastNode,
+      labelColor: FLEX_THEME.pastText,
+      labelWeight: 'regular',
+    });
+    expect(inspectRow(rows[2]!)).toMatchObject({
+      stepColor: FLEX_THEME.ink,
+      circleBg: '#0369A1',
+      circleBorder: '#0369A1',
+      bottomLineColor: FLEX_THEME.border,
+      labelColor: FLEX_THEME.ink,
+      labelWeight: 'bold',
+    });
+    expect(inspectRow(rows[3]!)).toMatchObject({
+      stepColor: FLEX_THEME.futureText,
+      circleBg: FLEX_THEME.surface,
+      circleBorder: FLEX_THEME.border,
+      labelColor: FLEX_THEME.futureText,
+      labelWeight: 'regular',
+    });
+  });
 });
 
 describe('faqMenuFlex', () => {
-  it('returns a flex message', () => {
+  function getBubbles(msg: LineOutgoingMessage): Array<Record<string, unknown>> {
+    const contents = asFlex(msg).contents as { type: string; contents: Array<Record<string, unknown>> };
+    expect(contents.type).toBe('carousel');
+    return contents.contents;
+  }
+
+  function getBodyButtons(bubble: Record<string, unknown>): Array<Record<string, unknown>> {
+    const body = bubble.body as { contents: Array<Record<string, unknown>> };
+    return body.contents.filter((c) => c.type === 'button');
+  }
+
+  it('returns a flex carousel message', () => {
     const msg = faqMenuFlex([{ label: 'ถนน', value: 'cat-1' }]);
     expect(msg.type).toBe('flex');
+    expect(asFlex(msg).contents.type).toBe('carousel');
   });
 
   it('has altText about category selection', () => {
@@ -66,38 +179,102 @@ describe('faqMenuFlex', () => {
     expect(msg.altText).toContain('หมวดหมู่');
   });
 
-  it('renders one button per category', () => {
+  it('chunks 13 categories + 2 service buttons inline into 3 bubbles without eyebrow or page counter', () => {
+    const cats = Array.from({ length: 13 }, (_, i) => ({ label: `หมวด ${i + 1}`, value: `c${i + 1}` }));
+    const bubbles = getBubbles(faqMenuFlex(cats));
+    expect(bubbles).toHaveLength(3);
+    expect(getBodyButtons(bubbles[0]!)).toHaveLength(5);
+    expect(getBodyButtons(bubbles[1]!)).toHaveLength(5);
+    expect(getBodyButtons(bubbles[2]!)).toHaveLength(5);
+
+    const lastBubbleBody = (bubbles[2]!.body as { contents: Array<Record<string, unknown>> }).contents;
+    expect(lastBubbleBody.some((c) => c.type === 'separator')).toBe(false);
+
+    const lastButtons = getBodyButtons(bubbles[2]!);
+    expect(lastButtons[3]?.action).toEqual({ type: 'message', label: 'ติดตามงาน', text: 'ติดตามงาน' });
+    expect(lastButtons[4]?.action).toEqual({ type: 'message', label: 'ติดต่อกองช่าง', text: 'ติดต่อกองช่าง' });
+    expect(lastButtons[3]?.style).toBe('secondary');
+    expect(lastButtons[4]?.style).toBe('secondary');
+    expect(lastButtons[3]?.color).toBe(FLEX_THEME.surfaceSunken);
+    expect(lastButtons[4]?.color).toBe(FLEX_THEME.surfaceSunken);
+
+    for (const b of bubbles) {
+      expect(b.size).toBe('kilo');
+      const header = b.header as Record<string, unknown>;
+      expect(header.backgroundColor).toBe(FLEX_THEME.headerBg);
+      const headerStr = JSON.stringify(header);
+      expect(headerStr).not.toContain('กองช่าง อบต.หัวงัว');
+      expect(headerStr).not.toContain('(หน้า');
+    }
+  });
+
+  it('every category button uses action type "message" with label as text', () => {
     const cats = [
       { label: 'ถนน-ทางเท้า', value: 'c1' },
       { label: 'ไฟฟ้า', value: 'c2' },
       { label: 'น้ำประปา', value: 'c3' },
     ];
-    const msg = asFlex(faqMenuFlex(cats));
-    const body = msg.contents.body as { contents: Array<Record<string, unknown>> };
-    expect(body.contents).toHaveLength(3);
-    expect(body.contents[0]?.type).toBe('button');
+    const bubbles = getBubbles(faqMenuFlex(cats));
+    expect(bubbles).toHaveLength(1);
+    const buttons = getBodyButtons(bubbles[0]!);
+    expect(buttons).toHaveLength(5);
+    for (let i = 0; i < cats.length; i++) {
+      const action = buttons[i]?.action as Record<string, unknown>;
+      expect(action?.type).toBe('message');
+      expect(action?.label).toBe(cats[i]!.label);
+      expect(action?.text).toBe(cats[i]!.label);
+    }
   });
 
-  it('button action is type "message" with label as text', () => {
-    const msg = asFlex(faqMenuFlex([{ label: 'ขยะ', value: 'c1' }]));
-    const body = msg.contents.body as { contents: Array<Record<string, unknown>> };
-    const btn = body.contents[0];
-    const action = btn?.action as Record<string, unknown>;
-    expect(action?.type).toBe('message');
-    expect(action?.text).toBe('ขยะ');
+  it('handles empty category list gracefully with 1 service bubble containing the 2 buttons', () => {
+    const bubbles = getBubbles(faqMenuFlex([]));
+    expect(bubbles).toHaveLength(1);
+    const serviceButtons = getBodyButtons(bubbles[0]!);
+    expect(serviceButtons).toHaveLength(2);
+    expect(serviceButtons[0]?.action).toEqual({ type: 'message', label: 'ติดตามงาน', text: 'ติดตามงาน' });
+    expect(serviceButtons[1]?.action).toEqual({ type: 'message', label: 'ติดต่อกองช่าง', text: 'ติดต่อกองช่าง' });
   });
 
-  it('handles empty category list gracefully', () => {
-    const msg = asFlex(faqMenuFlex([]));
-    const body = msg.contents.body as { contents: unknown[] };
-    expect(body.contents).toHaveLength(0);
+  it('caps total carousel bubbles at LINE limit of 12 while keeping the 2 service buttons', () => {
+    const cats = Array.from({ length: 70 }, (_, i) => ({ label: `หมวด ${i + 1}`, value: `c${i + 1}` }));
+    const bubbles = getBubbles(faqMenuFlex(cats));
+    expect(bubbles).toHaveLength(12);
+    const lastButtons = getBodyButtons(bubbles.at(-1)!);
+    expect(lastButtons.at(-2)?.action).toEqual({ type: 'message', label: 'ติดตามงาน', text: 'ติดตามงาน' });
+    expect(lastButtons.at(-1)?.action).toEqual({ type: 'message', label: 'ติดต่อกองช่าง', text: 'ติดต่อกองช่าง' });
+  });
+});
+
+describe('contactFlex', () => {
+  it('shows contact info, tel button, and chat with staff button without eyebrow', () => {
+    const msg = asFlex(contactFlex());
+    const contents = msg.contents as Record<string, unknown>;
+    expect(contents.type).toBe('bubble');
+    const headerStr = JSON.stringify(contents.header);
+    expect(headerStr).toContain('ติดต่อกองช่าง');
+    expect(headerStr).not.toContain('กองช่าง อบต.หัวงัว');
+
+    const bodyStr = JSON.stringify(contents.body);
+    expect(bodyStr).toContain('043-601-494');
+
+    const footerButtons = (contents.footer as { contents: Array<{ action: Record<string, unknown> }> }).contents;
+    expect(footerButtons).toHaveLength(2);
+    expect(footerButtons[0]?.action).toEqual({ type: 'uri', label: 'โทร. 043-601-494', uri: 'tel:043601494' });
+    expect(footerButtons[1]?.action).toEqual({
+      type: 'message',
+      label: 'แชทกับเจ้าหน้าที่',
+      text: 'แชทกับเจ้าหน้าที่',
+    });
   });
 });
 
 describe('handoffNotifyFlex', () => {
-  it('returns a flex message', () => {
-    const msg = handoffNotifyFlex();
+  it('returns a flex message with royal blue header and no eyebrow', () => {
+    const msg = asFlex(handoffNotifyFlex());
     expect(msg.type).toBe('flex');
+    const header = msg.contents.header as Record<string, unknown>;
+    expect(header.backgroundColor).toBe(FLEX_THEME.headerBg);
+    expect(JSON.stringify(header)).not.toContain('กองช่าง อบต.หัวงัว');
   });
 
   it('altText mentions connecting to staff', () => {
@@ -170,15 +347,18 @@ describe('caseConfirmFlex', () => {
     return out;
   }
 
-  it('returns a bubble flex message', () => {
+  it('returns a bubble flex message with royal blue header and no eyebrow', () => {
     const msg = asFlex(caseConfirmFlex(summary, consent));
     expect(msg.contents.type).toBe('bubble');
     expect(msg.contents).toHaveProperty('header');
+    const header = msg.contents.header as Record<string, unknown>;
+    expect(header.backgroundColor).toBe(FLEX_THEME.headerBg);
+    expect(JSON.stringify(header)).not.toContain('กองช่าง อบต.หัวงัว');
     expect(msg.contents).toHaveProperty('body');
     expect(msg.contents).toHaveProperty('footer');
   });
 
-  it('has one edit button per field (4 buttons with confirm:edit:* data)', () => {
+  it('has one edit button per field with short non-truncating label "แก้ไข"', () => {
     const actions = postbackActions(caseConfirmFlex(summary, consent));
     const edits = actions.filter((a) => typeof a.data === 'string' && a.data.startsWith('confirm:edit:'));
     expect(edits.map((a) => a.data).sort()).toEqual([
@@ -187,6 +367,9 @@ describe('caseConfirmFlex', () => {
       'confirm:edit:location',
       'confirm:edit:title',
     ]);
+    for (const edit of edits) {
+      expect(edit.label).toBe('แก้ไข');
+    }
   });
 
   it('footer has confirm (confirm:ok) and cancel (confirm:cancel) buttons', () => {

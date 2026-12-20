@@ -5,6 +5,7 @@ import { handoffNotifyFlex } from '../messages/flex';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { changeMode } from '../conversation';
 import { runNow, type AfterCommit } from '../webhook-events';
+import { notifyStaffHandoff } from '@/lib/notify';
 
 export async function isHandoffRequest(text: string, context?: DbOrTx, scope?: ChatSettingsScope): Promise<boolean> {
   const keywords = await getChatSetting('handoff_keywords', context, scope);
@@ -25,12 +26,18 @@ export async function triggerHandoff(
   // § ตำแหน่งคิว = จำนวนห้อง waiting ที่มาก่อน (เรียง updatedAt) + ตัวเอง
   // นับหลัง changeMode ตัวเองจึงอยู่ในคิวแล้ว — ถ้านับล้มให้ตอบแบบเดิม (fail-open)
   let queueText = 'ระบบได้แจ้งเจ้าหน้าที่แล้วครับ กรุณารอสักครู่';
+  let position: number | undefined;
   try {
-    const position = await waitingPosition(db, conversationId);
+    position = await waitingPosition(db, conversationId);
     queueText = `ระบบได้แจ้งเจ้าหน้าที่แล้วครับ คุณอยู่ในคิวที่ ${position} กรุณารอสักครู่`;
   } catch {
     console.warn('[line-handoff] queue count unavailable — reply without position');
   }
+
+  // § แจ้งเตือนเข้ากลุ่ม LINE เจ้าหน้าที่หลัง commit — fail-open และไม่บล็อกการตอบประชาชน
+  afterCommit(() => {
+    void notifyStaffHandoff(position);
+  });
 
   return [handoffNotifyFlex(), { type: 'text', text: queueText }];
 }

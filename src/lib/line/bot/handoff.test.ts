@@ -18,6 +18,7 @@ vi.mock('@/lib/db', () => ({
 }));
 
 vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
+vi.mock('@/lib/notify', () => ({ notifyStaffHandoff: vi.fn(async () => []) }));
 
 vi.mock('../settings', () => ({
   getChatSetting: vi.fn(async (key: string) => {
@@ -30,6 +31,7 @@ vi.mock('../settings', () => ({
 
 import { isHandoffRequest, triggerHandoff } from './handoff';
 import { broadcast } from '../sse/broadcaster';
+import { notifyStaffHandoff } from '@/lib/notify';
 
 describe('isHandoffRequest', () => {
   describe('detects handoff keywords (Thai)', () => {
@@ -111,18 +113,21 @@ describe('triggerHandoff', () => {
     expect(replies[1]).toEqual({ type: 'text', text: 'ระบบได้แจ้งเจ้าหน้าที่แล้วครับ กรุณารอสักครู่' });
   });
 
-  it('afterCommit ที่ส่งเข้ามาถูก defer — SSE ไม่หลุดก่อน transaction commit', async () => {
+  it('afterCommit ที่ส่งเข้ามาถูก defer — SSE และแจ้งเตือนกลุ่ม LINE ไม่หลุดก่อน transaction commit', async () => {
     // § เดิม triggerHandoff เรียก changeMode โดยไม่ส่ง afterCommit → broadcast ออกทันทีระหว่าง tx
+    vi.mocked(notifyStaffHandoff).mockClear();
     const deferred: (() => void)[] = [];
     await triggerHandoff(await getDb(), 'conv-1', (fn) => deferred.push(fn));
 
     expect(broadcast).not.toHaveBeenCalled();
-    expect(deferred).toHaveLength(1);
-    deferred[0]!();
+    expect(notifyStaffHandoff).not.toHaveBeenCalled();
+    expect(deferred).toHaveLength(2);
+    deferred.forEach((fn) => fn());
     expect(broadcast).toHaveBeenCalledWith({
       type: 'mode_change',
       conversationId: 'conv-1',
       payload: { mode: 'waiting_handoff' },
     });
+    expect(notifyStaffHandoff).toHaveBeenCalledTimes(1);
   });
 });
