@@ -87,13 +87,15 @@ e2e/              Playwright specs
 
 - `AGENTS.md` — คู่มือหลักสำหรับ agent และผู้พัฒนา (architecture, คำสั่ง, conventions)
 - `DEPLOY.md` — ขั้นตอนติดตั้ง production (Supabase, Vercel, cron-job.org)
-- `docs/BACKUP.md` — คู่มือสำรองและกู้คืนข้อมูลแบบฟรี (Phase 1) และผลซ้อมกู้คืนจริง
+- `docs/BACKUP.md` — คู่มือสำรองและกู้คืนข้อมูลแบบฟรี (Phase 1 DB backup + ผลซ้อมกู้คืนจริง) และแผน Phase 2 (ไฟล์แนบ S3/R2 + เกณฑ์เปิด cron `cleanup-audit-logs`)
+- `docs/staff-password-recovery.md` — ขั้นตอนกู้คืนบัญชีเจ้าหน้าที่ผ่าน Superadmin
+- `docs/plan-staff-recovery-qr-line.md` — แผนการออกแบบและพัฒนา (PRD + PRP-Plan) การกู้คืนบัญชีเจ้าหน้าที่ผ่าน QR Code และ LINE OA
 - `DESIGN.md` — สเปกการออกแบบและ tokens
 - `CONTEXT.md` — คำศัพท์โดเมน
 
 ## สถานะล่าสุด
 
-ณ 20 ธันวาคม 2569 `main` อยู่ที่ `9dbe452` และระบบขึ้น Production แล้วบน Vercel (`https://huangua-works.vercel.app`) โดยผ่านการทดสอบจริงครบทั้งช่องทางประชาชน (เว็บ, LINE OA, LIFF จองคิวและแจ้งเรื่อง, แชทสดเจ้าหน้าที่, SSE reconnect) และช่องทางแจ้งเตือนเจ้าหน้าที่ ผ่าน PR #281 ถึง #287
+ณ 20 ธันวาคม 2569 `main` อยู่ที่ `6b928b1` และระบบขึ้น Production แล้วบน Vercel (`https://huangua-works.vercel.app`) โดยผ่านการทดสอบจริงครบทั้งช่องทางประชาชน (เว็บ, LINE OA, LIFF จองคิวและแจ้งเรื่อง, แชทสดเจ้าหน้าที่, SSE reconnect) และช่องทางแจ้งเตือนเจ้าหน้าที่ ผ่าน PR #281 ถึง #290
 
 สรุปการเปลี่ยนแปลงสำคัญรอบ 19 ถึง 20 ธันวาคม 2569:
 - PR #281–#283 แก้รูป LINE, กู้บัญชีเจ้าหน้าที่ผ่าน Superadmin และปรับ E2E แชทกับตัวนับ localhost
@@ -101,6 +103,9 @@ e2e/              Playwright specs
 - PR #285 แก้การส่งยืนยันจองคิวซ้ำบน Vercel serverless ด้วยการ `await` ก่อนคืนคำตอบ และเติมชื่อหมู่บ้าน (`villageName`) ในรอบ cron `queue-notify`
 - PR #286 เพิ่ม `--schema=public` ใน `scripts/backup.sh` และบันทึกคู่มือสำรองข้อมูลแบบฟรีใน `docs/BACKUP.md` พร้อมผลซ้อมกู้คืนจริงบน `postgres:17-alpine` (ตรงกันครบ 44 ตาราง และ 164 indexes)
 - PR #287 เพิ่มสคริปต์ `scripts/backup-gdrive.ps1` สำหรับสำรองข้อมูลเข้ารหัส AES-256 ขึ้น Google Drive (`rclone`) และเพิ่มช่องทางแจ้งเตือนเจ้าหน้าที่ผ่าน LINE OA ที่สอง (`line_oa`) ใน `src/lib/notify/` ซึ่งทดสอบส่งเข้ากลุ่ม LINE เจ้าหน้าที่สำเร็จจริง (`sent: 4`, `failed: 0`)
+- PR #288 อัปเดต `README.md` สถานะล่าสุด, โมดูล `src/lib/notify/` และลิงก์ `docs/BACKUP.md`
+- PR #289 เพิ่มแผน Phase 2 สำรองไฟล์แนบ S3/R2 และเกณฑ์เปิด cron `cleanup-audit-logs` ใน `docs/BACKUP.md`, เพิ่มแผนกู้คืนบัญชีเจ้าหน้าที่ผ่าน QR / LINE ใน `docs/plan-staff-recovery-qr-line.md`, แก้บั๊ก pipe masking และ `wslpath` ใน `scripts/backup-gdrive.ps1` พร้อมยืนยันการอัปโหลดสำรองข้อมูลเข้ารหัสรอบแรกขึ้น `gdrive:huangua-works-backups/daily` (`2,576,288` ไบต์ + `.sha256` `102` ไบต์)
+- PR #290 รวมระบบสีและ header ของ LINE Flex Message ทั้งหมดเป็นสีหลัก `#134895` เดียว (ไม่มีโทนทอง ไม่มีบรรทัด `กองช่าง อบต.หัวงัว` บน header), ปรับเมนูแจ้งเรื่องใหม่เป็น Carousel 3 ใบสีเดียวกันทุกปุ่ม, เพิ่ม `contactFlex()` (`ติดต่อกองช่าง`), เพิ่ม `notifyStaffHandoff()` แจ้งเตือนกลุ่ม LINE เจ้าหน้าที่ตอน handoff, และปรับ Flex ติดตามสถานะเป็น Vertical Timeline ไร้ช่องว่าง (ผ่าน `npm run gate`: `220/220` ไฟล์, `1,939/1,939` รายการ)
 - สถานะ cron บน cron-job.org เปิดใช้งาน 7 จาก 9 งาน (`close-stale`, `cleanup-hashes`, `stats-refresh`, `queue-notify`, `broadcast-send`, `ping`, `case-notifications`) และคงปิด 2 งาน (`cleanup-audit-logs`, `rich-menu-display`)
 
 ก่อนหน้านั้น (16 ธันวาคม 2569, `080176f`) ได้ตรวจระบบ LINE ครบทุกโมดูลและแก้ 15 รายการ (LF-01 ถึง LF-15 ใน `.agents/PRPs/prds/line-verification-fixes-2026-12-16.prd.md`) ผ่าน PR #270–#272, ปรับแถบสัดส่วนหน้า `/admin` กับแผนผังสีสถานะกลาง (PR #262, #264–#267) และปิดงานตรวจโค้ดรอบต้นเดือนธันวาคม (F-001 ถึง F-014) ผ่าน PR #255–#257 และ #259 ดูรายละเอียดทั้งหมดใน git log
