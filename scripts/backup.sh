@@ -34,9 +34,11 @@ mkdir -p "$BACKUP_DIR"
 echo "[$(date)] Starting backup → $FILE"
 
 # ─── dump + gzip ───
+# --schema=public กัน extension ภายในของ Supabase (เช่น supabase_vault) ทำให้ restore บน PostgreSQL มาตรฐานล้ม
 # --no-owner --no-privileges เพื่อให้ restore ข้าม environment ได้
 # --clean --if-exists สำหรับ restore ที่ drop existing objects ก่อนสร้างใหม่
 if ! pg_dump "$DATABASE_URL" \
+    --schema=public \
     --no-owner --no-privileges \
     --clean --if-exists \
     --no-tablespaces \
