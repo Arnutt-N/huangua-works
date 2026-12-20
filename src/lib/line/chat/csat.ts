@@ -5,6 +5,7 @@ import { chatConversations, chatCsatResponses, lineUsers } from '@/lib/db/schema
 import { resolveRawLineId } from '../identity';
 import { generateId } from '@/lib/id';
 import type { LineOutgoingMessage } from '../types';
+import { FLEX_THEME, flexHeader } from '../messages/flex';
 import { recordBotReplies } from '../conversation/message-service';
 import { broadcast } from '../sse/broadcaster';
 import type { LineTransport } from '../conversation/transport';
@@ -26,21 +27,27 @@ export function buildCsatSurvey(roundRef?: string): LineOutgoingMessage {
     altText: 'ประเมินความพึงพอใจ',
     contents: {
       type: 'bubble',
+      header: flexHeader('ประเมินความพึงพอใจ', 'ความคิดเห็นของท่านช่วยพัฒนาบริการ'),
       body: {
         type: 'box',
         layout: 'vertical',
+        backgroundColor: FLEX_THEME.surface,
+        paddingAll: '16px',
         contents: [
-          { type: 'text', text: 'ประเมินความพึงพอใจ', weight: 'bold', size: 'md' },
-          { type: 'text', text: 'การช่วยเหลือครั้งนี้เป็นอย่างไรบ้าง', size: 'sm', wrap: true },
+          { type: 'text', text: 'ประเมินความพึงพอใจ', weight: 'bold', size: 'md', color: FLEX_THEME.ink },
+          { type: 'text', text: 'การช่วยเหลือครั้งนี้เป็นอย่างไรบ้าง', size: 'sm', color: FLEX_THEME.muted, wrap: true, margin: 'sm' },
         ],
       },
       footer: {
         type: 'box',
         layout: 'horizontal',
+        backgroundColor: FLEX_THEME.surfaceRaised,
+        paddingAll: '12px',
         spacing: 'sm',
         contents: [5, 4, 3, 2, 1].map((score) => ({
           type: 'button',
           style: score >= 4 ? 'primary' : 'secondary',
+          color: score >= 4 ? FLEX_THEME.accent : FLEX_THEME.surfaceSunken,
           height: 'sm',
           action: {
             type: 'postback',

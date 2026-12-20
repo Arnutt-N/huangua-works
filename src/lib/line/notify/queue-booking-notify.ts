@@ -3,6 +3,8 @@ import { getDb } from '@/lib/db';
 import { queueBookings } from '@/lib/db/schema';
 import { pushMessage } from '@/lib/line/client';
 import { decryptLineId } from '@/lib/line/identity';
+import { COPY } from '@/lib/copy';
+import { FLEX_THEME, flexHeader } from '@/lib/line/messages/flex';
 import { getChatSetting } from '@/lib/line/settings';
 import type { LineOutgoingMessage } from '@/lib/line/types';
 import { HUA_NGUA_VILLAGES } from '@/app/queue/villages';
@@ -32,10 +34,10 @@ export interface QueueBookingNotifyTarget {
 }
 
 const STATUS_HEADER_COLORS: Record<QueueBookingStatus, string> = {
-  booked: '#1E40AF',
-  confirmed: '#15803D',
-  done: '#475569',
-  cancelled: '#B91C1C',
+  booked: FLEX_THEME.headerBg,
+  confirmed: FLEX_THEME.success,
+  done: FLEX_THEME.slate,
+  cancelled: FLEX_THEME.danger,
 };
 
 function formatBookingDate(isoDate: string): string {
@@ -63,15 +65,15 @@ export function buildQueueConfirmationMessage(
       : 'ณ ที่ทำการ อบต.หัวงัว (กรุณาเตรียมบัตรประชาชนและเอกสารที่เกี่ยวข้อง)';
 
   const bodyContents: Record<string, unknown>[] = [
-    { type: 'text', text: booking.serviceType, wrap: true, size: 'md', weight: 'bold' },
-    { type: 'separator', margin: 'md' },
+    { type: 'text', text: booking.serviceType, wrap: true, size: 'md', weight: 'bold', color: FLEX_THEME.ink },
+    { type: 'separator', margin: 'md', color: FLEX_THEME.border },
     {
       type: 'box',
       layout: 'horizontal',
       margin: 'md',
       contents: [
-        { type: 'text', text: 'หมวดงาน', size: 'sm', color: '#6B7280', flex: 2 },
-        { type: 'text', text: categoryTh, size: 'sm', wrap: true, flex: 5, weight: 'bold' },
+        { type: 'text', text: 'หมวดงาน', size: 'sm', color: FLEX_THEME.muted, flex: 2 },
+        { type: 'text', text: categoryTh, size: 'sm', wrap: true, flex: 5, weight: 'bold', color: FLEX_THEME.ink },
       ],
     },
     {
@@ -79,8 +81,8 @@ export function buildQueueConfirmationMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'วันที่นัด', size: 'sm', color: '#6B7280', flex: 2 },
-        { type: 'text', text: dateTh, size: 'sm', wrap: true, flex: 5 },
+        { type: 'text', text: 'วันที่นัด', size: 'sm', color: FLEX_THEME.muted, flex: 2 },
+        { type: 'text', text: dateTh, size: 'sm', wrap: true, flex: 5, color: FLEX_THEME.ink },
       ],
     },
     {
@@ -88,8 +90,8 @@ export function buildQueueConfirmationMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'ช่วงเวลา', size: 'sm', color: '#6B7280', flex: 2 },
-        { type: 'text', text: slotTh, size: 'sm', wrap: true, flex: 5 },
+        { type: 'text', text: 'ช่วงเวลา', size: 'sm', color: FLEX_THEME.muted, flex: 2 },
+        { type: 'text', text: slotTh, size: 'sm', wrap: true, flex: 5, color: FLEX_THEME.ink },
       ],
     },
     {
@@ -97,8 +99,8 @@ export function buildQueueConfirmationMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'สถานที่', size: 'sm', color: '#6B7280', flex: 2 },
-        { type: 'text', text: locationTh, size: 'sm', wrap: true, flex: 5 },
+        { type: 'text', text: 'สถานที่', size: 'sm', color: FLEX_THEME.muted, flex: 2 },
+        { type: 'text', text: locationTh, size: 'sm', wrap: true, flex: 5, color: FLEX_THEME.ink },
       ],
     },
   ];
@@ -109,43 +111,39 @@ export function buildQueueConfirmationMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'หมู่บ้าน', size: 'sm', color: '#6B7280', flex: 2 },
-        { type: 'text', text: booking.villageName, size: 'sm', wrap: true, flex: 5 },
+        { type: 'text', text: 'หมู่บ้าน', size: 'sm', color: FLEX_THEME.muted, flex: 2 },
+        { type: 'text', text: booking.villageName, size: 'sm', wrap: true, flex: 5, color: FLEX_THEME.ink },
       ],
     });
   }
 
   bodyContents.push(
-    { type: 'separator', margin: 'lg' },
+    { type: 'separator', margin: 'lg', color: FLEX_THEME.border },
     {
       type: 'text',
-      text: 'หากต้องการติดต่อสอบถามหรือยกเลิกคิว กรุณาติดต่อ อบต.หัวงัว โทร 043-750-000',
+      text: `หากต้องการติดต่อสอบถามหรือยกเลิกคิว กรุณาติดต่อ ${COPY.ORG_SHORT} โทร ${COPY.ORG_PHONE}`,
       wrap: true,
       size: 'xs',
-      color: '#9CA3AF',
+      color: FLEX_THEME.muted,
       margin: 'md',
     },
   );
 
   return {
     type: 'flex',
-    altText: `ยืนยันการจองคิวนัดหมาย (อบต.หัวงัว): ${booking.serviceType} วันที่ ${dateTh}`,
+    altText: `ยืนยันการจองคิวนัดหมาย (${COPY.ORG_SHORT}): ${booking.serviceType} วันที่ ${dateTh}`,
     contents: {
       type: 'bubble',
-      header: {
-        type: 'box',
-        layout: 'vertical',
-        contents: [
-          { type: 'text', text: 'แจ้งยืนยันการจองคิวนัดหมาย', color: '#FFFFFF', size: 'md', weight: 'bold' },
-          { type: 'text', text: 'อบต.หัวงัว อ.ยางตลาด จ.กาฬสินธุ์', color: '#E0E7FF', size: 'xs', margin: 'xs' },
-        ],
-        backgroundColor: '#1E40AF',
-        paddingTop: 'md',
-        paddingBottom: 'md',
-      },
+      header: flexHeader(
+        'แจ้งยืนยันการจองคิวนัดหมาย',
+        `${COPY.ORG_SHORT} อ.ยางตลาด จ.กาฬสินธุ์`,
+        FLEX_THEME.headerBg,
+      ),
       body: {
         type: 'box',
         layout: 'vertical',
+        backgroundColor: FLEX_THEME.surface,
+        paddingAll: '16px',
         contents: bodyContents,
       },
     },
@@ -160,17 +158,17 @@ export function buildQueueStatusUpdateMessage(
   const dateTh = formatBookingDate(booking.bookingDate);
   const slotTh = QUEUE_SLOT_LABELS[booking.slot as QueueSlotId] ?? booking.slot;
   const statusLabel = QUEUE_BOOKING_STATUS_LABELS[newStatus] ?? newStatus;
-  const headerColor = STATUS_HEADER_COLORS[newStatus] ?? '#1E40AF';
+  const headerColor = STATUS_HEADER_COLORS[newStatus] ?? FLEX_THEME.headerBg;
 
   const bodyContents: Record<string, unknown>[] = [
-    { type: 'text', text: booking.serviceType, wrap: true, size: 'md', weight: 'bold' },
-    { type: 'separator', margin: 'md' },
+    { type: 'text', text: booking.serviceType, wrap: true, size: 'md', weight: 'bold', color: FLEX_THEME.ink },
+    { type: 'separator', margin: 'md', color: FLEX_THEME.border },
     {
       type: 'box',
       layout: 'horizontal',
       margin: 'md',
       contents: [
-        { type: 'text', text: 'สถานะนัดหมาย', size: 'sm', color: '#6B7280', flex: 3 },
+        { type: 'text', text: 'สถานะนัดหมาย', size: 'sm', color: FLEX_THEME.muted, flex: 3 },
         { type: 'text', text: statusLabel, size: 'sm', weight: 'bold', color: headerColor, flex: 4 },
       ],
     },
@@ -179,8 +177,8 @@ export function buildQueueStatusUpdateMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'วันที่นัด', size: 'sm', color: '#6B7280', flex: 3 },
-        { type: 'text', text: dateTh, size: 'sm', flex: 4 },
+        { type: 'text', text: 'วันที่นัด', size: 'sm', color: FLEX_THEME.muted, flex: 3 },
+        { type: 'text', text: dateTh, size: 'sm', color: FLEX_THEME.ink, flex: 4 },
       ],
     },
     {
@@ -188,8 +186,8 @@ export function buildQueueStatusUpdateMessage(
       layout: 'horizontal',
       margin: 'sm',
       contents: [
-        { type: 'text', text: 'ช่วงเวลา', size: 'sm', color: '#6B7280', flex: 3 },
-        { type: 'text', text: slotTh, size: 'sm', flex: 4 },
+        { type: 'text', text: 'ช่วงเวลา', size: 'sm', color: FLEX_THEME.muted, flex: 3 },
+        { type: 'text', text: slotTh, size: 'sm', color: FLEX_THEME.ink, flex: 4 },
       ],
     },
   ];
@@ -197,32 +195,32 @@ export function buildQueueStatusUpdateMessage(
   if (newStatus === 'cancelled') {
     const reasonText = adminNote?.trim()
       ? `เหตุผลการยกเลิก: ${adminNote.trim()}`
-      : 'เจ้าหน้าที่ได้ยกเลิกคิวนัดหมาย กรุณาติดต่อ อบต.หัวงัว หากต้องการสอบถามเพิ่มเติม';
+      : `เจ้าหน้าที่ได้ยกเลิกคิวนัดหมาย กรุณาติดต่อ ${COPY.ORG_SHORT} หากต้องการสอบถามเพิ่มเติม`;
 
     bodyContents.push({
       type: 'box',
       layout: 'vertical',
       margin: 'md',
-      backgroundColor: '#FEF2F2',
+      backgroundColor: FLEX_THEME.dangerSoft,
       cornerRadius: 'md',
-      paddingAll: 'sm',
-      contents: [{ type: 'text', text: reasonText, wrap: true, size: 'xs', color: '#991B1B' }],
+      paddingAll: '12px',
+      contents: [{ type: 'text', text: reasonText, wrap: true, size: 'xs', color: FLEX_THEME.dangerInk }],
     });
   } else if (newStatus === 'confirmed') {
     bodyContents.push({
       type: 'box',
       layout: 'vertical',
       margin: 'md',
-      backgroundColor: '#F0FDF4',
+      backgroundColor: FLEX_THEME.successSoft,
       cornerRadius: 'md',
-      paddingAll: 'sm',
+      paddingAll: '12px',
       contents: [
         {
           type: 'text',
           text: 'เจ้าหน้าที่ยืนยันนัดหมายเรียบร้อยแล้ว กรุณาเตรียมพร้อมตามวันและเวลาที่นัดหมาย',
           wrap: true,
           size: 'xs',
-          color: '#166534',
+          color: FLEX_THEME.successInk,
         },
       ],
     });
@@ -231,52 +229,48 @@ export function buildQueueStatusUpdateMessage(
       type: 'box',
       layout: 'vertical',
       margin: 'md',
-      backgroundColor: '#F8FAFC',
+      backgroundColor: FLEX_THEME.surfaceSunken,
       cornerRadius: 'md',
-      paddingAll: 'sm',
+      paddingAll: '12px',
       contents: [
         {
           type: 'text',
-          text: 'ดำเนินการตามนัดหมายเสร็จสิ้นเรียบร้อย ขอบคุณที่ใช้บริการ อบต.หัวงัว',
+          text: `ดำเนินการตามนัดหมายเสร็จสิ้นเรียบร้อย ขอบคุณที่ใช้บริการ ${COPY.ORG_SHORT}`,
           wrap: true,
           size: 'xs',
-          color: '#334155',
+          color: FLEX_THEME.ink,
         },
       ],
     });
   }
 
   bodyContents.push(
-    { type: 'separator', margin: 'lg' },
+    { type: 'separator', margin: 'lg', color: FLEX_THEME.border },
     {
       type: 'text',
-      text: 'สอบถามข้อมูลเพิ่มเติม โทร 043-750-000 (อบต.หัวงัว)',
+      text: `สอบถามข้อมูลเพิ่มเติม โทร ${COPY.ORG_PHONE} (${COPY.ORG_SHORT})`,
       wrap: true,
       size: 'xs',
-      color: '#9CA3AF',
+      color: FLEX_THEME.muted,
       margin: 'md',
     },
   );
 
   return {
     type: 'flex',
-    altText: `อัปเดตสถานะคิวนัดหมาย (อบต.หัวงัว): ${statusLabel} (${booking.serviceType})`,
+    altText: `อัปเดตสถานะคิวนัดหมาย (${COPY.ORG_SHORT}): ${statusLabel} (${booking.serviceType})`,
     contents: {
       type: 'bubble',
-      header: {
-        type: 'box',
-        layout: 'vertical',
-        contents: [
-          { type: 'text', text: 'อัปเดตสถานะคิวนัดหมาย', color: '#FFFFFF', size: 'md', weight: 'bold' },
-          { type: 'text', text: `สถานะ: ${statusLabel}`, color: '#FFFFFF', size: 'xs', margin: 'xs' },
-        ],
-        backgroundColor: headerColor,
-        paddingTop: 'md',
-        paddingBottom: 'md',
-      },
+      header: flexHeader(
+        'อัปเดตสถานะคิวนัดหมาย',
+        `สถานะ: ${statusLabel}`,
+        FLEX_THEME.headerBg,
+      ),
       body: {
         type: 'box',
         layout: 'vertical',
+        backgroundColor: FLEX_THEME.surface,
+        paddingAll: '16px',
         contents: bodyContents,
       },
     },

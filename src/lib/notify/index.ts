@@ -91,6 +91,29 @@ export async function notifyNewCase(notice: NewCaseNotice, only?: NotifyChannel[
   }
 }
 
+/**
+ * แจ้งเตือนกลุ่ม LINE เจ้าหน้าที่เมื่อประชาชนขอแชทกับเจ้าหน้าที่ — fail-open และไม่ใส่ PII (PDPA)
+ */
+export async function notifyStaffHandoff(queuePosition?: number): Promise<NotifyDelivery[]> {
+  const lines = [
+    queuePosition !== undefined ? `ลำดับคิวที่รอ: คิวที่ ${queuePosition}` : null,
+    'กรุณาเปิดหน้า /admin/chat เพื่อตอบกลับประชาชน',
+  ].filter(Boolean);
+
+  try {
+    return await sendNotification(
+      {
+        subject: 'ประชาชนขอแชทกับเจ้าหน้าที่',
+        message: lines.join('\n'),
+      },
+      ['line_oa'],
+    );
+  } catch (error) {
+    console.warn('[notify] staff-handoff notice failed', error);
+    return [];
+  }
+}
+
 export interface NewQueueBookingNotice {
   bookingId: string;
   categoryLabel: string;

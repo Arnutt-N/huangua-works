@@ -16,7 +16,7 @@ import { startCaseFlow, processCaseFlow, handleConfirmPostback, type CaseFlowSta
 import { isHandoffRequest, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
-import { caseStatusFlex, parseConfirmPostback } from '../messages/flex';
+import { caseStatusFlex, contactFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
 import { COPY } from '@/lib/copy';
@@ -733,9 +733,15 @@ export async function routeBotMessage(
   }
 
   if (normalized.startsWith('ติดตาม')) {
-    const code = text.replace(/ติดตาม\s*/i, '').trim().toUpperCase();
-    if (code) return { replies: await trackCase(db, code) };
-    return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }] };
+    const code = text.trim().replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*/i, '').trim().toUpperCase();
+    const clearCategory = botState?.step === 'category' ? { state: null as CaseFlowState | null } : {};
+    if (code) return { replies: await trackCase(db, code), ...clearCategory };
+    return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }], ...clearCategory };
+  }
+
+  if (normalized === 'ติดต่อกองช่าง') {
+    const clearCategory = botState?.step === 'category' ? { state: null as CaseFlowState | null } : {};
+    return { replies: [contactFlex()], ...clearCategory };
   }
 
   // § ปุ่ม rich menu "คำถามที่พบบ่อย" ส่งข้อความนี้ — เดิมไม่มี handler ตก
@@ -748,6 +754,13 @@ export async function routeBotMessage(
 
   if (botState?.step === 'recentPhotos' && ['ยกเลิก', 'cancel'].includes(normalized)) {
     return { state: null, replies: [{ type: 'text', text: 'ยกเลิกการใช้รูปแล้วครับ' }] };
+  }
+  if (botState?.step === 'category' && (await isHandoffRequest(text, db, settingsScope))) {
+    const hours = await getChatSetting('business_hours', db, settingsScope);
+    if (!isWithinBusinessHours(hours, now)) {
+      return { state: null, replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
+    }
+    return { state: null, replies: await triggerHandoff(db, conversationId, afterCommit) };
   }
   if (botState && botState.step !== 'recentPhotos' && (botState.step !== 'choosePhotos' || recentForSender(botState))) {
     const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);

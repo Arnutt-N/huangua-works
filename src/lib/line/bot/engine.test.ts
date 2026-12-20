@@ -14,7 +14,7 @@ vi.mock('@/lib/db', () => ({
 vi.mock('../settings', () => ({
   getChatSetting: vi.fn(async (key: string) => {
     const defaults: Record<string, unknown> = {
-      handoff_keywords: ['ติดต่อเจ้าหน้าที่', 'เจ้าหน้าที่', 'คุยกับคน', 'พบเจ้าหน้าที่', 'handoff', 'operator', 'admin'],
+      handoff_keywords: ['ติดต่อเจ้าหน้าที่', 'แชทกับเจ้าหน้าที่', 'เจ้าหน้าที่', 'คุยกับคน', 'พบเจ้าหน้าที่', 'handoff', 'operator', 'admin'],
       welcome_message: 'สวัสดี',
       bot_enabled: true,
       bot_engine_v2: true,
@@ -58,6 +58,11 @@ vi.mock('../messages/flex', () => ({
   handoffNotifyFlex: vi.fn(() => ({
     type: 'flex',
     altText: 'กำลังเชื่อมต่อเจ้าหน้าที่',
+    contents: { type: 'bubble' },
+  })),
+  contactFlex: vi.fn(() => ({
+    type: 'flex',
+    altText: 'ติดต่อกองช่าง',
     contents: { type: 'bubble' },
   })),
 }));
@@ -334,4 +339,53 @@ it('รับรูปก่อนและระหว่างแจ้งเ�
   const result = await receive({ step: 'confirm' });
   expect(result.state).toEqual({ step: 'confirm', attachments: [{ url: photo.url, type: 'image/jpeg', size: 123 }] });
   expect((await receive(result.state)).state).toBeUndefined();
+});
+
+describe('routeBotMessage — quick-action buttons from category carousel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('tapping "ติดตามงาน" while in category exits category and prompts for tracking code', async () => {
+    const db = {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState: { step: 'category' } }] }) }) }),
+    } as never;
+
+    const result = await routeBotMessage(db, makeEvent('ติดตามงาน'), 'ติดตามงาน', 'user-pk', 'conv-1');
+
+    expect(result.state).toBeNull();
+    expect(findTrackableCaseStatus).not.toHaveBeenCalled();
+    expect(result.replies).toHaveLength(1);
+    expect((result.replies[0] as { text: string }).text).toContain('HG123456789');
+  });
+
+  it('tapping "แชทกับเจ้าหน้าที่" while in category exits category and triggers handoff', async () => {
+    const db = {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState: { step: 'category' } }] }) }) }),
+      update: vi.fn(() => ({ set: () => ({ where: () => ({ returning: vi.fn(() => [{ id: 'conv-1' }]) }) }) })),
+      execute: vi.fn(async () => [{ position: 1 }]),
+    } as never;
+
+    const result = await routeBotMessage(db, makeEvent('แชทกับเจ้าหน้าที่'), 'แชทกับเจ้าหน้าที่', 'user-pk', 'conv-1');
+
+    expect(result.state).toBeNull();
+    expect(broadcast).toHaveBeenCalledWith({
+      type: 'mode_change',
+      conversationId: 'conv-1',
+      payload: { mode: 'waiting_handoff' },
+    });
+    expect(result.replies[0]?.type).toBe('flex');
+  });
+
+  it('tapping "ติดต่อกองช่าง" while in category exits category and returns contactFlex', async () => {
+    const db = {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [{ botState: { step: 'category' } }] }) }) }),
+    } as never;
+
+    const result = await routeBotMessage(db, makeEvent('ติดต่อกองช่าง'), 'ติดต่อกองช่าง', 'user-pk', 'conv-1');
+
+    expect(result.state).toBeNull();
+    expect(result.replies).toHaveLength(1);
+    expect(result.replies[0]).toMatchObject({ type: 'flex', altText: 'ติดต่อกองช่าง' });
+  });
 });
