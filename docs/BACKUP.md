@@ -108,7 +108,7 @@ sha256sum -c backups/huangua-YYYYMMDD-HHMMSS.sql.gz.sha256
 
 ```powershell
 # ต้องเปิด Docker Desktop และมี rclone remote ชื่อ gdrive:
-$env:DATABASE_URL = "postgresql://<user>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
+$env:DATABASE_URL = "postgresql://postgres.<project_ref>:<pass>@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres?sslmode=require"
 $env:BACKUP_PASSPHRASE = "<strong-passphrase>"
 powershell -ExecutionPolicy Bypass -File .\scripts\backup-gdrive.ps1
 ```
@@ -138,3 +138,36 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in backups/huangua-YYYYMMDD-HHMMSS.sql.gz.e
     - `cases`: `280` / `280` · `users`: `58` / `58` · `queue_bookings`: `1` / `1` · `line_users`: `8` / `8` · `audit_logs`: `485` / `485` · `case_updates`: `286` / `286` (ตรงกันทั้งหมด)
   - การล้างข้อมูลชั่วคราว: ลบ `/tmp/drill.sql.gz*` และถอด container `huangua-restore-drill` ทันทีหลังจบการตรวจ (`container_removed: true`, `temp_files_deleted: true`)
   - หมายเหตุ: ไม่มีการพิมพ์ credential หรือข้อมูลส่วนบุคคล (PII) ในผลซ้อม และไม่ได้แตะข้อมูล Production
+
+## แผนระยะที่ 2: สำรองไฟล์แนบฝั่ง S3/R2 และเกณฑ์เปิด cron cleanup-audit-logs
+
+> เอกสารนี้เป็นแผนงานสำหรับระยะถัดไป (ยังไม่เริ่มดำเนินการจริง) — ต่อยอดจาก Phase 1 ที่สำรองฐานข้อมูล PostgreSQL แบบเข้ารหัสขึ้น Google Drive แล้ว
+
+### 1. ขอบเขตไฟล์แนบ (S3/R2)
+
+- ระบบเก็บไฟล์แนบ (รูปจาก LINE และไฟล์ที่เจ้าหน้าที่อัปโหลดผ่าน `/admin/files`) บน object storage แบบ S3-compatible (Supabase Storage S3 หรือ Cloudflare R2) โดยบันทึก `storage_key` ไว้ในฐานข้อมูลและเปิดอ่านผ่าน presigned GET (`readUrlForKey()` ใน `src/lib/storage.ts`, TTL ค่าเริ่มต้น 300 วินาที และสูงสุด 900 วินาที)
+- ตัวแปรสภาพแวดล้อมที่ต้องตรวจสอบก่อนเริ่มสำรองไฟล์แนบ: `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (ดูรายละเอียดและข้อควรระวังเรื่อง key derivation / `verify-env.ts` / private bucket ใน [docs/S3-SETUP.md](./S3-SETUP.md))
+- หากยังไม่มี bucket หรือ `isStorageConfigured()` คืน `false` ระบบจะยังไม่มีไฟล์แนบบน S3 ให้สำรอง จนกว่าจะเปิดใช้งานจริงและทดสอบอัปโหลดผ่าน `/admin/files` สำเร็จ
+
+### 2. แนวทางสำรองไฟล์แนบ (S3/R2 -> Off-site)
+
+1. **แยก credential สำหรับสำรองข้อมูล:** ตั้ง `rclone` S3 remote โดยใช้ access key แบบ read-only สำหรับงาน backup โดยเฉพาะ (ไม่ใช้ key เดียวกับ Production app ที่เขียน/ลบได้)
+2. **ปลายทางนอกเครื่อง:** ซิงก์ไปยัง `gdrive:huangua-works-backups/attachments` หรือ Cloudflare R2 bucket สำรองที่แยก account/bucket จากต้นทาง
+3. **คำสั่งซิงก์ที่ปลอดภัย:** ใช้ `rclone copy` หรือ `rclone sync --backup-dir <remote>/attachments-archive/<YYYYMMDD>` ห้ามใช้ `rclone sync` แบบลบปลายทางถาวรโดยไม่มี archive/versioning เพื่อป้องกันกรณีไฟล์ต้นทางถูกลบโดยพลาดแล้วสำเนาสำรองหายตาม
+4. **การเข้ารหัสตาม PDPA:** แนะนำครอบปลายทางบน Google Drive ด้วย `rclone crypt` remote เพื่อให้ไฟล์แนบจากประชาชน (อาจมีรูปเอกสารราชการหรือข้อมูลระบุตัวตน) ถูกเข้ารหัสก่อนออกจากเครื่อง
+5. **สคริปต์ที่วางแผน:** สร้าง `scripts/backup-attachments.ps1` (รันแบบ manual หรือตั้ง Windows Task Scheduler แยกตารางเวลาจาก DB backup) พร้อมบันทึกจำนวนไฟล์และขนาดรวมหลังจบแต่ละรอบ โดยไม่พิมพ์เนื้อหาไฟล์หรือ credential ใน log
+6. **การซ้อมกู้คืนไฟล์แนบ:** ตรวจเทียบจำนวน object และขนาดรวมระหว่างต้นทางกับสำเนาสำรองเป็นระยะ และทดสอบกู้คืนไฟล์ตัวอย่างลง staging/bucket ทดสอบเพื่อยืนยันการเปิดอ่านผ่าน presigned GET URL
+7. **หมายเหตุด้านปฏิบัติการ (`rclone` Google Drive):** อัปเกรด `rclone` remote `gdrive:` ให้ใช้ Google Drive OAuth `client_id` ของหน่วยงานเองก่อนที่ shared `client_id` ของ rclone จะถูกปลดระวางในปี 2026 (อ้างอิง `https://rclone.org/drive/#making-your-own-client-id`)
+
+### 3. เกณฑ์ก่อนเปิด cron `cleanup-audit-logs`
+
+`GET /api/cron/cleanup-audit-logs` (`src/app/api/cron/cleanup-audit-logs/route.ts`) ลบแถวใน `audit_logs` ที่เก่ากว่า `audit_retention_days` (ค่าเริ่มต้น `365` วัน) และตอบกลับเฉพาะจำนวนแถวที่ลบ ปัจจุบันคงปิดไว้บน cron-job.org และจะเปิดเมื่อผ่านเกณฑ์ครบทั้ง 4 ข้อ:
+
+1. `scripts/backup-gdrive.ps1` รันรอบแรกสำเร็จและมีไฟล์ `.sql.gz.enc` คู่กับ `.sha256` บน `gdrive:huangua-works-backups/daily` อย่างสม่ำเสมอ
+2. มีสำเนา snapshot รายเดือนใน `gdrive:huangua-works-backups/monthly` อย่างน้อย 1 รอบ และซ้อมถอดรหัสพร้อมตรวจ `sha256sum -c` ผ่านแล้ว
+3. ยืนยันค่า `audit_retention_days` ใน system settings ว่าสอดคล้องกับนโยบายเก็บหลักฐานและ PDPA ของ อบต.หัวงัว (อย่างน้อย 365 วัน)
+4. ตรวจอายุแถวเก่าสุดและปริมาณข้อมูลใน `audit_logs` ก่อนเปิดงานด้วยคำสั่ง read-only:
+   ```sql
+   SELECT min(created_at), count(*) FROM audit_logs;
+   ```
+   เพื่อประเมินจำนวนแถวที่จะถูกลบในรอบแรกและบันทึกผลไว้เป็นหลักฐาน
