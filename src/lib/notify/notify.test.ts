@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendTelegram } from './telegram';
 import { sendDiscord } from './discord';
+import { sendLineOa } from './line-oa';
 import {
   buildNewCaseNoticeText,
   buildNewQueueNoticeText,
@@ -23,6 +24,8 @@ beforeEach(() => {
   vi.stubEnv('TELEGRAM_BOT_TOKEN', '');
   vi.stubEnv('TELEGRAM_CHAT_ID', '');
   vi.stubEnv('DISCORD_WEBHOOK_URL', '');
+  vi.stubEnv('LINE_NOTIFY_CHANNEL_ACCESS_TOKEN', '');
+  vi.stubEnv('LINE_NOTIFY_TARGET_ID', '');
   // § ปลด guard NODE_ENV=test ของ sendNotification — ไฟล์นี้ stub fetch ทุกเคสอยู่แล้ว
   vi.stubEnv('NOTIFY_ENABLE_IN_TEST', 'true');
 });
@@ -162,6 +165,7 @@ describe('sendNotification', () => {
     expect(results).toEqual([
       { channel: 'telegram', status: 'sent' },
       { channel: 'discord', status: 'sent' },
+      { channel: 'line_oa', status: 'skipped' },
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -171,7 +175,7 @@ describe('sendNotification', () => {
 
     const results = await sendNotification({ subject: 'หัวข้อ', message: 'รายละเอียด' });
 
-    expect(results.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+    expect(results.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped']);
   });
 
   it('ช่องทางนึงพัง อีกนึงรอด → คืนผล mixed โดยไม่ throw', async () => {
@@ -227,7 +231,7 @@ describe('notifyNewCase', () => {
 
     const results = await notifyNewCase(notice);
 
-    expect(results.map((r) => r.status)).toEqual(['sent', 'sent']);
+    expect(results.map((r) => r.status)).toEqual(['sent', 'sent', 'skipped']);
     const [, telegramInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     const telegramBody = JSON.parse(telegramInit.body as string) as { text: string };
     expect(telegramBody.text).toContain('เรื่องร้องเรียนใหม่');
@@ -243,6 +247,7 @@ describe('notifyNewCase', () => {
     await expect(notifyNewCase(notice)).resolves.toEqual([
       { channel: 'telegram', status: 'failed', retryable: true, error: 'network down' },
       { channel: 'discord', status: 'failed', retryable: true, error: 'network down' },
+      { channel: 'line_oa', status: 'skipped' },
     ]);
   });
 });
@@ -321,6 +326,77 @@ describe('notifyUrgentCase', () => {
 
     const results = await notifyUrgentCase(urgentNotice);
     expect(results.find((r) => r.channel === 'telegram')?.status).toBe('sent');
+  });
+});
+
+describe('sendLineOa', () => {
+  it('ไม่ตั้ง LINE_NOTIFY_CHANNEL_ACCESS_TOKEN → skipped ไม่ยิง fetch', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await sendLineOa('แจ้งเตือนทดสอบ');
+
+    expect(result).toEqual({ status: 'skipped' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('มีเฉพาะ token → broadcast พร้อม Authorization Bearer', async () => {
+    vi.stubEnv('LINE_NOTIFY_CHANNEL_ACCESS_TOKEN', 'LINE_TEST_TOKEN');
+    const fetchMock = vi.fn().mockResolvedValue(okResponse());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await sendLineOa('เรื่องใหม่');
+
+    expect(result).toEqual({ status: 'sent' });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.line.me/v2/bot/message/broadcast');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer LINE_TEST_TOKEN');
+    expect(JSON.parse(init.body as string)).toEqual({
+      messages: [{ type: 'text', text: 'เรื่องใหม่' }],
+    });
+  });
+
+  it('มีทั้ง token และ LINE_NOTIFY_TARGET_ID → push ไปยัง target นั้น', async () => {
+    vi.stubEnv('LINE_NOTIFY_CHANNEL_ACCESS_TOKEN', 'LINE_TEST_TOKEN');
+    vi.stubEnv('LINE_NOTIFY_TARGET_ID', 'C1234567890');
+    const fetchMock = vi.fn().mockResolvedValue(okResponse());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await sendLineOa('เรื่องใหม่');
+
+    expect(result).toEqual({ status: 'sent' });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.line.me/v2/bot/message/push');
+    expect(JSON.parse(init.body as string)).toEqual({
+      to: 'C1234567890',
+      messages: [{ type: 'text', text: 'เรื่องใหม่' }],
+    });
+  });
+
+  it('HTTP 500 → failed retryable และ HTTP 400 → failed ถาวร', async () => {
+    vi.stubEnv('LINE_NOTIFY_CHANNEL_ACCESS_TOKEN', 'LINE_TEST_TOKEN');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('err', { status: 500 })));
+    const retryRes = await sendLineOa('ทดสอบ');
+    expect(retryRes.status).toBe('failed');
+    expect(retryRes.retryable).toBe(true);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('bad', { status: 400 })));
+    const permRes = await sendLineOa('ทดสอบ');
+    expect(permRes.status).toBe('failed');
+    expect(permRes.retryable).toBe(false);
+  });
+
+  it('ตัดข้อความเกิน 5000 ตัวอักษร', async () => {
+    vi.stubEnv('LINE_NOTIFY_CHANNEL_ACCESS_TOKEN', 'LINE_TEST_TOKEN');
+    const fetchMock = vi.fn().mockResolvedValue(okResponse());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await sendLineOa('x'.repeat(5500));
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as { messages: { text: string }[] };
+    expect(body.messages[0]?.text).toHaveLength(5000);
   });
 });
 

@@ -5,7 +5,7 @@
  * index.ts จะ fan-out ให้อัตโนมัติ
  */
 
-export type NotifyChannel = 'telegram' | 'discord';
+export type NotifyChannel = 'telegram' | 'discord' | 'line_oa';
 
 export interface NotifyPayload {
   subject: string;

@@ -6,7 +6,7 @@ import type { NotifyChannel, NotifyDelivery } from './types';
  *   รูปเดิมที่เป็น string[] (รายชื่อช่องที่ sent) อ่านได้ผ่าน readSettlements
  */
 
-export const NOTIFY_CHANNELS: readonly NotifyChannel[] = ['telegram', 'discord'];
+export const NOTIFY_CHANNELS: readonly NotifyChannel[] = ['telegram', 'discord', 'line_oa'];
 
 export type SettlementState = 'sent' | 'skipped' | 'permanent_failure';
 

@@ -8,11 +8,15 @@ import type { NotifyChannelResult } from './types';
 
 const SEND_TIMEOUT_MS = 5_000;
 
-export async function postJson(url: string, body: unknown): Promise<NotifyChannelResult> {
+export async function postJson(
+  url: string,
+  body: unknown,
+  headers?: Record<string, string>,
+): Promise<NotifyChannelResult> {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
