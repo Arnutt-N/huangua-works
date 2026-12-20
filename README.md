@@ -66,10 +66,11 @@ src/
     auth/         บทบาทผู้ใช้และ tier authorization (single source ของ truth)
     cases/        intake, state machine, operations, สถิติ, แผนผังสีสถานะกลาง
     line/         webhook engine, broadcast, rich menu, แจ้งเตือนคิว (outbox)
+    notify/       แจ้งเตือนเจ้าหน้าที่ผ่าน Telegram, Discord และ LINE OA แยก + settlement
     db/           schema, schema gate, query helpers
     system/       probe การเชื่อมต่อภายนอก, cron preflight
   styles/         design tokens (oklch) และ contrast gate
-scripts/          verify-env, verify-schema, seed, lint และ helper ตรวจกราฟ (contrast, chart pairs, probe CSS, unslop, run gates)
+scripts/          verify-env, verify-schema, seed, backup.sh, backup-gdrive.ps1, lint และ helper ตรวจกราฟ (contrast, chart pairs, probe CSS, unslop, run gates)
 drizzle/          migrations (SQL) และ journal
 e2e/              Playwright specs
 ```
@@ -86,13 +87,20 @@ e2e/              Playwright specs
 
 - `AGENTS.md` — คู่มือหลักสำหรับ agent และผู้พัฒนา (architecture, คำสั่ง, conventions)
 - `DEPLOY.md` — ขั้นตอนติดตั้ง production (Supabase, Vercel, cron-job.org)
+- `docs/BACKUP.md` — คู่มือสำรองและกู้คืนข้อมูลแบบฟรี (Phase 1) และผลซ้อมกู้คืนจริง
 - `DESIGN.md` — สเปกการออกแบบและ tokens
 - `CONTEXT.md` — คำศัพท์โดเมน
 
 ## สถานะล่าสุด
 
-ณ 16 ธันวาคม 2569 main อยู่ที่ `080176f` ครับ งานล่าสุดคือการตรวจระบบ LINE ครบทุกโมดูลและทุกเส้นทางจริงแบบ end to end (webhook, chatbot, Messaging API ทั้ง reply และ push, แชทเจ้าหน้าที่และ SSE, broadcast, rich menu, การจองคิว) แล้วแก้สิ่งที่พบ 15 รายการ (LF-01 ถึง LF-15 ใน `.agents/PRPs/prds/line-verification-fixes-2026-12-16.prd.md`) ผ่าน PR #270–#272 ครับ
+ณ 20 ธันวาคม 2569 `main` อยู่ที่ `9dbe452` และระบบขึ้น Production แล้วบน Vercel (`https://huangua-works.vercel.app`) โดยผ่านการทดสอบจริงครบทั้งช่องทางประชาชน (เว็บ, LINE OA, LIFF จองคิวและแจ้งเรื่อง, แชทสดเจ้าหน้าที่, SSE reconnect) และช่องทางแจ้งเตือนเจ้าหน้าที่ ผ่าน PR #281 ถึง #287
 
-สิ่งที่เปลี่ยนในรอบนี้: เปิดสวิตช์ `bot_engine_v2` (intent matching) ในหน้าแอดมินและ settings API ได้แล้ว, เซิร์ฟเวอร์บังคับสิทธิ์เจ้าหน้าที่ตอบแชทตามห้องและผู้ดูแล, คำตอบบอท broadcast ขึ้นจอเจ้าหน้าที่แบบสดหลังส่งสำเร็จ, ข้อความ flex/location/sticker แสดงอ่านรู้เรื่องในแชท, circuit breaker ครอบทุกการเรียก LINE API พร้อม timeout ทุกจุดและ encode ค่าใน URL, `verify-env` บังคับ `LINE_CHANNEL_SECRET` และ `LINE_CHANNEL_ACCESS_TOKEN` บน production, ข้อความ canned แก้ไขได้เฉพาะแอดมินและมี audit log, และรายการแชทแจ้งเจ้าหน้าที่เมื่อถูกตัดที่ 500 รายการครับ
+สรุปการเปลี่ยนแปลงสำคัญรอบ 19 ถึง 20 ธันวาคม 2569:
+- PR #281–#283 แก้รูป LINE, กู้บัญชีเจ้าหน้าที่ผ่าน Superadmin และปรับ E2E แชทกับตัวนับ localhost
+- PR #284 แก้ NOTIFY-01 ให้การข้ามทุกช่องทางแจ้งเตือนจบที่ `failed` โดยไม่ลองซ้ำอัตโนมัติ
+- PR #285 แก้การส่งยืนยันจองคิวซ้ำบน Vercel serverless ด้วยการ `await` ก่อนคืนคำตอบ และเติมชื่อหมู่บ้าน (`villageName`) ในรอบ cron `queue-notify`
+- PR #286 เพิ่ม `--schema=public` ใน `scripts/backup.sh` และบันทึกคู่มือสำรองข้อมูลแบบฟรีใน `docs/BACKUP.md` พร้อมผลซ้อมกู้คืนจริงบน `postgres:17-alpine` (ตรงกันครบ 44 ตาราง และ 164 indexes)
+- PR #287 เพิ่มสคริปต์ `scripts/backup-gdrive.ps1` สำหรับสำรองข้อมูลเข้ารหัส AES-256 ขึ้น Google Drive (`rclone`) และเพิ่มช่องทางแจ้งเตือนเจ้าหน้าที่ผ่าน LINE OA ที่สอง (`line_oa`) ใน `src/lib/notify/` ซึ่งทดสอบส่งเข้ากลุ่ม LINE เจ้าหน้าที่สำเร็จจริง (`sent: 4`, `failed: 0`)
+- สถานะ cron บน cron-job.org เปิดใช้งาน 7 จาก 9 งาน (`close-stale`, `cleanup-hashes`, `stats-refresh`, `queue-notify`, `broadcast-send`, `ping`, `case-notifications`) และคงปิด 2 งาน (`cleanup-audit-logs`, `rich-menu-display`)
 
-ก่อนหน้านั้นคือการจัดแนวแถบสัดส่วนหน้า `/admin` ให้เริ่มตรงกันทุกแถวพร้อมแผนผังสีสถานะกลางไฟล์เดียว (PR #262 และ #265) สคริปต์ตรวจว่าสี fill ของกราฟมีคู่ contrast ครบ (PR #264) สคริปต์เสริมสำหรับรัน gates, probe CSS, สแกน unslop และตั้งค่า worktree บน Windows (PR #266) และป้ายสถานะที่หดตามข้อความชิดซ้ายรวมหน้า pmqa (PR #267) ครับ ส่วนงานตรวจโค้ดรอบต้นเดือนธันวาคม (F-001 ถึง F-014) ปิดไปก่อนหน้านี้แล้วผ่าน PR #255, #256, #257 และ #259 ซึ่งรวม migration 0050/0051, outbox แจ้งเตือนคิวแบบ lease transition และ schema gate ที่เข้มขึ้นครับ ดูรายละเอียดทั้งหมดใน git log
+ก่อนหน้านั้น (16 ธันวาคม 2569, `080176f`) ได้ตรวจระบบ LINE ครบทุกโมดูลและแก้ 15 รายการ (LF-01 ถึง LF-15 ใน `.agents/PRPs/prds/line-verification-fixes-2026-12-16.prd.md`) ผ่าน PR #270–#272, ปรับแถบสัดส่วนหน้า `/admin` กับแผนผังสีสถานะกลาง (PR #262, #264–#267) และปิดงานตรวจโค้ดรอบต้นเดือนธันวาคม (F-001 ถึง F-014) ผ่าน PR #255–#257 และ #259 ดูรายละเอียดทั้งหมดใน git log
