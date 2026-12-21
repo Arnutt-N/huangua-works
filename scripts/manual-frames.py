@@ -16,10 +16,16 @@ def rounded_mask(size, radius):
     return m.resize(size, Image.LANCZOS)
 
 
+def shared_mask(size, radius):
+    m = Image.new('L', (size[0] * 2, size[1] * 2), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, size[0] * 2 - 1, size[1] * 2 - 1), radius=radius * 2, fill=255)
+    return m.resize(size, Image.LANCZOS)
+
+
 def phone_frame(screen_path, out_path, step=None):
     raw = Image.open(screen_path).convert('RGB')
     w, h = raw.size
-    target = 9 / 19.5
+    target = 720 / 1520
     if w / h < target:
         raw = raw.crop((0, 0, w, int(w / target)))
     else:
@@ -28,42 +34,65 @@ def phone_frame(screen_path, out_path, step=None):
     sw = 720
     sh = int(sw / target)
     scr = raw.resize((sw, sh), Image.LANCZOS)
-    bw, bt, bb = 26, 26, 34
+    # § มือถือจริง: ตัวเครื่องสี graphite อมน้ำเงิน ขอบจอดำ กล้องเจาะรู ปุ่มด้านข้าง และเงาจาง
+    # § graphite ไม่ดำสนิท ไม่งั้นตัวเครื่องกลืนเป็นก้อนทึบ; bezel ยังดำเพราะเป็นขอบกระจกจริง
+    bw, bt, bb = 22, 22, 26
     ow, oh = sw + bw * 2, sh + bt + bb
-    r_out = 112
-    r_in = r_out - bw + 6
-    pad = 72
+    r_out, pad, ss = 88, 56, 2
+    r_in = r_out - 8
     cw, ch = ow + pad * 2, oh + pad * 2
+
+    def shape(box, radius, fill=None, outline=None, width=1):
+        im = Image.new('RGBA', (cw * ss, ch * ss), (0, 0, 0, 0))
+        ImageDraw.Draw(im).rounded_rectangle(tuple(v * ss for v in box), radius=radius * ss, fill=fill, outline=outline, width=width * ss)
+        return im.resize((cw, ch), Image.LANCZOS)
+
     canvas = Image.new('RGBA', (cw, ch), (0, 0, 0, 0))
-    body = Image.new('RGBA', (ow, oh), (0, 0, 0, 0))
-    ImageDraw.Draw(body).rounded_rectangle((0, 0, ow - 1, oh - 1), radius=r_out, fill=(226, 232, 240, 255))
-    mask = rounded_mask((ow, oh), r_out)
+    # side buttons tucked behind the frame
+    sd = ImageDraw.Draw(canvas)
+    metal = (64, 70, 82, 255)
+    for y0, y1 in ((150, 228), (262, 372)):
+        sd.rounded_rectangle((pad - 4, pad + y0, pad + 5, pad + y1), radius=4, fill=metal)
+    sd.rounded_rectangle((pad + ow - 5, pad + 280, pad + ow + 4, pad + 420), radius=4, fill=metal)
+    # soft shadow under the body
+    canvas.alpha_composite(shape((pad, pad + 10, pad + ow, pad + oh + 10), r_out, fill=(15, 35, 60, 62)).filter(ImageFilter.GaussianBlur(12)))
+    # graphite frame (titanium-style dark grey, not pure black) with a cool sheen on the upper left
+    body_mask = shape((pad, pad, pad + ow, pad + oh), r_out, fill=(255, 255, 255, 255)).getchannel('A')
+    frame_poly = shape((pad, pad, pad + ow, pad + oh), r_out, fill=(44, 50, 62, 255))
+    sheen = shape((pad, pad, pad + ow, pad + oh // 2), r_out, fill=(150, 164, 186, 110)).filter(ImageFilter.GaussianBlur(6))
+    sheen.putalpha(Image.composite(sheen.getchannel('A'), Image.new('L', (cw, ch), 0), body_mask))
+    canvas.alpha_composite(frame_poly)
+    canvas.alpha_composite(sheen)
+    # bevel: dark outer edge and a thin light rim so the body reads as metal
+    canvas.alpha_composite(shape((pad, pad, pad + ow, pad + oh), r_out, outline=(20, 24, 32, 255), width=2))
+    canvas.alpha_composite(shape((pad + 3, pad + 3, pad + ow - 3, pad + oh - 3), r_out - 3, outline=(104, 114, 132, 150), width=1))
+    # black bezel around the display (the glass edge stays black on every phone)
+    canvas.alpha_composite(shape((pad + bw - 10, pad + bt - 10, pad + bw + sw + 10, pad + bt + sh + 10), r_in + 10, fill=(10, 12, 16, 255)))
+    # screen with rounded corners
     screen = scr.convert('RGBA')
-    screen.putalpha(rounded_mask((sw, sh), r_in))
-    body.alpha_composite(screen, (bw, bt))
-    rim = Image.new('RGBA', (ow, oh), (0, 0, 0, 0))
-    ImageDraw.Draw(rim).rounded_rectangle((bw - 2, bt - 2, bw + sw + 1, bt + sh + 1), radius=r_in + 2, outline=(148, 163, 184, 255), width=3)
-    hl = Image.new('RGBA', (ow, oh), (0, 0, 0, 0))
-    ImageDraw.Draw(hl).rounded_rectangle((1, 1, ow - 2, oh - 2), radius=r_out - 1, outline=(255, 255, 255, 230), width=2)
-    for layer in (body, rim, hl):
-        layer.putalpha(Image.composite(layer.getchannel('A'), Image.new('L', (ow, oh), 0), mask))
-        canvas.alpha_composite(layer, (pad, pad))
+    screen.putalpha(shared_mask((sw, sh), r_in))
+    canvas.alpha_composite(screen, (pad + bw, pad + bt))
+    canvas.alpha_composite(shape((pad + bw, pad + bt, pad + bw + sw, pad + bt + sh), r_in, outline=(28, 32, 40, 255), width=2))
+    # dynamic island with lens and sensor
+    iw, ih = 160, 42
+    ix, iy = pad + bw + (sw - iw) // 2, pad + bt + 14
     d = ImageDraw.Draw(canvas)
-    iw = 150
-    ix, iy = (ow - iw) // 2 + pad, bt + 16 + pad
-    d.rounded_rectangle((ix, iy, ix + iw, iy + 40), radius=20, fill=(203, 213, 225, 255))
-    d.ellipse((ix + iw - 44, iy + 9, ix + iw - 22, iy + 31), fill=(148, 163, 184, 255))
-    hw = 220
-    hx, hy = (ow - hw) // 2 + pad, oh - bb + 10 + pad
-    d.rounded_rectangle((hx, hy, hx + hw, hy + 9), radius=5, fill=(148, 163, 184, 255))
+    d.rounded_rectangle((ix, iy, ix + iw, iy + ih), radius=21, fill=(8, 11, 18, 255))
+    d.ellipse((ix + iw - 50, iy + 10, ix + iw - 26, iy + 34), fill=(24, 32, 48, 255))
+    d.ellipse((ix + iw - 44, iy + 14, ix + iw - 32, iy + 26), fill=(64, 88, 142, 255))
+    d.ellipse((ix + 16, iy + 15, ix + 26, iy + 25), fill=(18, 24, 38, 255))
+    # home indicator
+    hw = 190
+    hx, hy = pad + bw + (sw - hw) // 2, pad + bt + sh - 22
+    d.rounded_rectangle((hx, hy, hx + hw, hy + 8), radius=4, fill=(88, 102, 122, 235))
     if step:
-        r = 40
-        cx, cy = 60, 60
+        r = 38
+        cx, cy = 52, 52
         badge = Image.new('RGBA', (cw, ch), (0, 0, 0, 0))
         bd = ImageDraw.Draw(badge)
         bd.ellipse((cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3), fill=(255, 255, 255, 255))
         bd.ellipse((cx - r + 3, cy - r + 3, cx + r - 3, cy + r - 3), fill=(15, 100, 191, 255))
-        f = ImageFont.truetype(FONT, 46)
+        f = ImageFont.truetype(FONT, 44)
         bb2 = bd.textbbox((0, 0), str(step), font=f)
         bd.text((cx - (bb2[2] - bb2[0]) / 2 - bb2[0], cy - (bb2[3] - bb2[1]) / 2 - bb2[1] - 2), str(step), font=f, fill=(255, 255, 255, 255))
         canvas = Image.alpha_composite(canvas, badge)
