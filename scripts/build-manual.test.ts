@@ -17,8 +17,8 @@ it('คงข้อความไทยและลำดับแผนผั�
 it('ตรวจคำและหมายเหตุเฉพาะบรรทัด', () => {
   expect(findForbiddenTerms('แจ้งเรื่องใหม่และเลขติดตาม')).toEqual([]);
   expect(findForbiddenTerms('เลขติดตาม\r\nรหัสติดตาม')[0]).toMatchObject({ term: 'รหัสติดตาม', line: 2 });
-  expect(findForbiddenTerms('ยกเว้นรายงาน PMQA 4.0 ระหว่างรอปรับเป็น LPA')).toEqual([]);
-  expect(findForbiddenTerms('PMQA\nLPA\n043-xxx-xxx 043-123456')).toHaveLength(3);
+  expect(findForbiddenTerms('ยกเว้นรายงาน PMQA 4.0 ระหว่างรอปรับเป็น LPA')).toHaveLength(2);
+  expect(findForbiddenTerms('PMQA\nLPA\n043-xxx-xxx 043-123456')).toHaveLength(4);
 });
 it('คงตำแหน่งภาพและเส้นคั่นบท', () => {
   const image = '![ภาพ](assets/screenshots/home.png)';

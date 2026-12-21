@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
-import { assembleCombinedMarkdown, extractMermaidBlocks, findBrandingIssues, findForbiddenTerms, MANUAL_ORDER, PMQA_NOTE, replaceMermaidWithImages } from './build-manual-lib';
+import { assembleCombinedMarkdown, extractMermaidBlocks, findBrandingIssues, findForbiddenTerms, MANUAL_ORDER, replaceMermaidWithImages } from './build-manual-lib';
 
 const manual = resolve('docs/manual');
 const dist = join(manual, 'dist');
@@ -40,8 +40,6 @@ function validate(files: Array<{ name: string; content: string }>): void {
     if (issue) throw new Error(`${name}:${issue.line} พบคำที่ไม่อยู่ในขอบเขต`);
     const brand = findBrandingIssues(content)[0];
     if (brand) throw new Error(`${name}:${brand.line} ต้องเรียกหน่วยงานว่ากองช่าง ${brand.term}`);
-    const notes = content.split(/\r?\n/).filter((line) => line.trim() === PMQA_NOTE);
-    if (notes.length !== Number(name === 'README.md')) throw new Error(`${name} มีหมายเหตุผิดจำนวน`);
     for (const [, asset] of content.matchAll(/!\[[^\]]*\]\((assets\/[\w/-]+\.png)\)/g)) {
       if (!asset || !statSync(join(manual, asset)).size) throw new Error(`ไฟล์ภาพว่าง ${asset}`);
     }
