@@ -30,3 +30,12 @@ export function findForbiddenTerms(md: string): Array<{ term: string; line: numb
 export function assembleCombinedMarkdown(files: Array<{ name: string; content: string }>): string {
   return files.map(({ content }) => content.trim()).join('\n\n---\n\n');
 }
+
+export const BOOK_TITLE = 'คู่มือปฏิบัติงาน กองช่าง อบต.หัวงัว';
+
+/** ชื่อหน่วยงานต้องมี "กองช่าง" นำทุกครั้งที่เอ่ยถึง */
+export function findBrandingIssues(md: string): Array<{ term: string; line: number }> {
+  const terms = /(?<!กองช่าง )(?:อบต\.หัวงัว|องค์การบริหารส่วนตำบลหัวงัว)/g;
+  return md.split(/\r?\n/).flatMap((context, index) =>
+    Array.from(context.matchAll(terms), ([term]) => ({ term, line: index + 1 })));
+}
