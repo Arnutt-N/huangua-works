@@ -1,11 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { WifiOff, ArrowLeft, CalendarCheck } from 'lucide-react';
+import { WifiOff, ArrowLeft, CalendarCheck, ClipboardList } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export const metadata: Metadata = {
   title: 'ไม่มีสัญญาณอินเทอร์เน็ต · อบต.หัวงัว',
-  description: 'คุณกำลังอยู่ในโหมดออฟไลน์ ระบบได้จัดเก็บข้อมูลชั่วคราวในอุปกรณ์ของท่าน',
+  description: 'คุณกำลังอยู่ในโหมดออฟไลน์ แบบร่างที่บันทึกไว้ยังเก็บอยู่ในอุปกรณ์ของท่านและยังไม่ได้ส่งขึ้นระบบ',
 };
 
 export default function OfflinePage() {
@@ -23,20 +23,27 @@ export default function OfflinePage() {
             </h1>
             <p className="text-sm text-muted leading-relaxed">
               อุปกรณ์ของท่านไม่ได้เชื่อมต่ออินเทอร์เน็ต หรืออยู่ในจุดอับสัญญาณภาคสนาม
-              หากท่านบันทึกข้อมูลแบบร่างไว้ ข้อมูลจะยังคงปลอดภัยในอุปกรณ์ของท่าน
+              แบบร่างที่บันทึกไว้ยังคงปลอดภัยในอุปกรณ์ของท่าน และยังไม่ได้ส่งขึ้นระบบ
             </p>
           </div>
 
           <div className="rounded-lg border border-border bg-surface-raised p-4 text-left text-sm space-y-2">
             <div className="font-semibold text-ink">คำแนะนำสำหรับเจ้าหน้าที่ลงพื้นที่</div>
             <ul className="list-disc list-inside space-y-1 text-muted text-xs">
-              <li>ท่านสามารถถ่ายรูปและบันทึกโน้ตภาคสนามเก็บไว้ในเครื่องได้</li>
-              <li>ระบบจะทำการเชื่อมต่อและส่งข้อมูลอัตโนมัติเมื่อกลับเข้าสู่พื้นที่ที่มีสัญญาณ</li>
-              <li>หากต้องการตรวจสอบข้อมูล ให้กดปุ่มลองโหลดใหม่ด้านล่าง</li>
+              <li>แบบร่างที่บันทึกไว้เก็บอยู่ในเครื่องของท่านเท่านั้น ยังไม่ได้ส่งขึ้นระบบ</li>
+              <li>ระบบยังไม่ได้ส่งแบบร่างอัตโนมัติเมื่อเน็ตกลับมา ท่านต้องส่งเองในหน้าเรื่องหรือคิวนัดหมายที่เกี่ยวข้อง</li>
+              <li>เมื่อกลับเข้าสู่พื้นที่ที่มีสัญญาณ ให้กดปุ่ม "กลับหน้าจัดการเรื่อง" ด้านล่างแล้วแนบรูปหรือบันทึกโน้ตเข้าเรื่องนั้นอีกครั้ง</li>
             </ul>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+            <Button variant="secondary" className="w-full sm:w-auto min-h-touch gap-2" asChild>
+              <Link href="/admin">
+                <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                กลับหน้าจัดการเรื่อง
+              </Link>
+            </Button>
+
             <Button variant="secondary" className="w-full sm:w-auto min-h-touch gap-2" asChild>
               <Link href="/admin/queue">
                 <CalendarCheck className="h-4 w-4" aria-hidden="true" />
@@ -44,7 +51,7 @@ export default function OfflinePage() {
               </Link>
             </Button>
 
-            <Button variant="secondary" className="w-full sm:w-auto min-h-touch gap-2" asChild>
+            <Button variant="ghost" className="w-full sm:w-auto min-h-touch gap-2" asChild>
               <Link href="/">
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 กลับหน้าแรก
