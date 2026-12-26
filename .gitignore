@@ -117,3 +117,7 @@ GEMINI.md
 backups/
 .claude/worktrees/
 .audit/
+
+# Python bytecode from manual build helpers
+__pycache__/
+*.pyc
