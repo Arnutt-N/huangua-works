@@ -41,10 +41,11 @@ describe('queue booking race · 2 คนจองช่วงเดียวก�
 
     try {
       if (preExisting.length) {
+        const preIds = preExisting.map(r => r.id);
         await db
           .update(queueBookings)
           .set({ status: 'cancelled' })
-          .where(and(eq(queueBookings.bookingDate, date), eq(queueBookings.category, category), eq(queueBookings.slot, slot), ne(queueBookings.status, 'cancelled')));
+          .where(and(eq(queueBookings.bookingDate, date), eq(queueBookings.category, category), eq(queueBookings.slot, slot), ne(queueBookings.status, 'cancelled'), inArray(queueBookings.id, preIds)));
       }
 
       const fire = (i: number) => {
@@ -95,7 +96,8 @@ describe('queue booking race · 2 คนจองช่วงเดียวก�
       }
       await db.delete(auditLogs).where(eq(auditLogs.userAgent, UA));
       for (const row of preExisting) {
-        await db.update(queueBookings).set({ status: row.status }).where(eq(queueBookings.id, row.id));
+        // § คืนค่าแบบ fence ด้วย status ที่เทสต์ตั้งไว้ ไม่ทับคำสั่งเปลี่ยนสถานะอื่นที่เกิดระหว่างรัน
+        await db.update(queueBookings).set({ status: row.status }).where(and(eq(queueBookings.id, row.id), eq(queueBookings.status, 'cancelled')));
       }
     }
   }, 60_000);

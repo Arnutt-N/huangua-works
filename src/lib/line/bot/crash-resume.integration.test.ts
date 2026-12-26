@@ -26,17 +26,19 @@ async function sendAndCollect(state: CaseFlowState, text: string): Promise<{ sta
 afterAll(async () => {
   const db = await getDb();
   await db.delete(lineUsers).where(eq(lineUsers.id, DRAFT_ROW_ID));
-  if (linkedUserId) {
-    const owned = await db.select({ id: cases.id }).from(cases).where(eq(cases.submittedBy, linkedUserId));
-    const ids = owned.map(r => r.id);
-    if (ids.length) {
-      for (const id of ids) await db.delete(dedupHashes).where(eq(dedupHashes.caseId, id));
-    }
-    await db.delete(auditLogs).where(eq(auditLogs.userId, linkedUserId));
-    await db.delete(cases).where(eq(cases.submittedBy, linkedUserId));
-    await db.delete(consentRecords).where(eq(consentRecords.userId, linkedUserId));
-    await db.delete(lineUsers).where(eq(lineUsers.linkedUserId, linkedUserId));
-    await db.delete(users).where(eq(users.id, linkedUserId));
+  // § หา user จาก hash เสมอ แม้ test fail ก่อนตัวแปร linkedUserId จะถูกตั้งค่า
+  const found = await db.select({ linkedUserId: lineUsers.linkedUserId }).from(lineUsers).where(eq(lineUsers.lineUserIdHash, lookupHash(RAW_LINE)));
+  const ids = new Set<string>();
+  for (const f of found) if (f.linkedUserId) ids.add(f.linkedUserId);
+  if (linkedUserId) ids.add(linkedUserId);
+  for (const uid of ids) {
+    const owned = await db.select({ id: cases.id }).from(cases).where(eq(cases.submittedBy, uid));
+    for (const row of owned) await db.delete(dedupHashes).where(eq(dedupHashes.caseId, row.id));
+    await db.delete(auditLogs).where(eq(auditLogs.userId, uid));
+    await db.delete(cases).where(eq(cases.submittedBy, uid));
+    await db.delete(consentRecords).where(eq(consentRecords.userId, uid));
+    await db.delete(lineUsers).where(eq(lineUsers.linkedUserId, uid));
+    await db.delete(users).where(eq(users.id, uid));
   }
   await closeDb();
 });
@@ -103,7 +105,12 @@ describe('bot interruption / restart mid-flow (real Postgres)', () => {
     expect(codeMatch).toBeTruthy();
     const trackingCode = codeMatch![0];
 
-    // จำลองคลิกยืนยันซ้ำ / ส่ง "ยืนยัน" ซ้ำ (state บนการ์ดเดิมยังเป็น confirmState หรือเรียก handleConfirmPostback ด้วย ref เดิม)
+    // § 1) ยิง submitConfirm ซ้ำด้วย state เดิมจริง ต้องเข้า dedup path ใน createCaseInTx แล้วคืนเลขเดิม ไม่ insert แถวใหม่
+    const typedAgain = await sendAndCollect(confirmState, 'ยืนยัน');
+    expect(typedAgain.state).toBeNull();
+    expect(typedAgain.texts.join('\n')).toContain(trackingCode);
+
+    // § 2) กดปุ่มยืนยันบนการ์ดเดิมซ้ำหลัง bot_state เป็น null ต้องเข้า stale path ไม่ insert แถวใหม่
     const { draftRef } = await import('./case-draft');
     const { handleConfirmPostback } = await import('./case-flow');
     const againPostback = await handleConfirmPostback(db, { action: 'confirm:ok', ref: draftRef(confirmState) }, null, RAW_LINE);
