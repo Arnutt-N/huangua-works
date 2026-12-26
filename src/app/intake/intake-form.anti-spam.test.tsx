@@ -64,7 +64,6 @@ async function readyForm() {
   await choose('จังหวัด', 'กาฬสินธุ์');
   await choose('อำเภอ', 'ยางตลาด');
   await choose('ตำบล', 'หัวงัว');
-  fireEvent.click(screen.getByRole('checkbox'));
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/villages?'))).toBe(true), { timeout: INTAKE_QUERY_TIMEOUT_MS });
   return view.container.querySelector('form')!;
 }

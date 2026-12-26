@@ -91,6 +91,20 @@ describe('resolveCitizen · ผู้ใช้ LINE', () => {
     expect(userRow?.fullName).toBe('ผู้ใช้ LINE');
   });
 
+  test('LINE phoneNumber: ระบุเบอร์บันทึกลง users, ข้ามเบอร์คงเบอร์เดิมไว้', async () => {
+    const db = await getDb();
+    const lineId = LINE_NEW + '_PHONE';
+    const userId = track(await resolveCitizen({ kind: 'line', lineUserId: lineId, source: 'line_intake', phoneNumber: '0812345678' }));
+    const again = track(await resolveCitizen({ kind: 'line', lineUserId: lineId, source: 'line_intake' }));
+    expect(again).toBe(userId);
+    let [userRow] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    expect(userRow?.phoneNumber).toBe('0812345678');
+
+    await resolveCitizen({ kind: 'line', lineUserId: lineId, source: 'line_intake', phoneNumber: '0898765432' });
+    [userRow] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    expect(userRow?.phoneNumber).toBe('0898765432');
+  });
+
   test('line_users ที่ผูกแล้ว → คืน linkedUserId เดิม และอัปเดตโปรไฟล์ที่ส่งมา', async () => {
     const db = await getDb();
     const ownerId = track(generateId());
