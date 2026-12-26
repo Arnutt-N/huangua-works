@@ -24,7 +24,7 @@ import { photosPromptMessage,
 import { draftKeptNotice, hasCaseDraft, isNewCaseRequest, photoKeptNotice } from './case-draft';
 import { geoPromptMessage, isGeoStep, parseGeoPostback } from './geo-flow';
 import { commandText } from './command-text';
-import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
+import { isHandoffCommand, isHandoffRequest, isStaffButtonText, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { caseStatusFlex, contactFlex, parseConfirmPostback } from '../messages/flex';
@@ -832,7 +832,7 @@ export async function routeBotMessage(
     return { replies: await parseResponseText(formatBotName(faqResult.answer), db) };
   }
 
-  if (await isHandoffRequest(text, db, settingsScope)) {
+  if (isStaffButtonText(text) || await isHandoffRequest(text, db, settingsScope)) {
     // § นอกเวลาทำการไม่ย้ายเข้า waiting_handoff — ไม่งั้นบอทจะเงียบทั้งคืน (แม้ผู้ใช้พิมพ์
     // "ติดตาม …") จนเจ้าหน้าที่เข้างาน บอกตรง ๆ ว่านอกเวลาแล้วให้ใช้บริการอัตโนมัติไปก่อน
     const hours = await getChatSetting('business_hours', db, settingsScope);
