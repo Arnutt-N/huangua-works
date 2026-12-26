@@ -815,6 +815,16 @@ export async function routeBotMessage(
     return { replies: result.replies, state: result.state };
   }
 
+  // § ปุ่มติดต่อเจ้าหน้าที่ของระบบต้องชนะ intent/FAQ (เช่นคีย์เวิร์ด 'ติดต่อ') และไม่ขึ้นกับ handoff_keywords
+  //   แต่ข้อความที่พิมพ์เองยังปล่อยให้ intent/FAQ ตอบก่อนเหมือนเดิม
+  if (isStaffButtonText(text)) {
+    const hours = await getChatSetting('business_hours', db, settingsScope);
+    if (!isWithinBusinessHours(hours, now)) {
+      return { replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
+    }
+    return { replies: await triggerHandoff(db, conversationId, afterCommit) };
+  }
+
   const engineV2 = await getChatSetting('bot_engine_v2', db, settingsScope);
   if (engineV2) {
     const intentResult = await matchIntent(text, db);
@@ -832,7 +842,7 @@ export async function routeBotMessage(
     return { replies: await parseResponseText(formatBotName(faqResult.answer), db) };
   }
 
-  if (isStaffButtonText(text) || await isHandoffRequest(text, db, settingsScope)) {
+  if (await isHandoffRequest(text, db, settingsScope)) {
     // § นอกเวลาทำการไม่ย้ายเข้า waiting_handoff — ไม่งั้นบอทจะเงียบทั้งคืน (แม้ผู้ใช้พิมพ์
     // "ติดตาม …") จนเจ้าหน้าที่เข้างาน บอกตรง ๆ ว่านอกเวลาแล้วให้ใช้บริการอัตโนมัติไปก่อน
     const hours = await getChatSetting('business_hours', db, settingsScope);
