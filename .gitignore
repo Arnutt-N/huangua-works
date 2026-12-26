@@ -104,6 +104,11 @@ scripts/prod-probe-drizzle.ts
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 graft/
 
+# local agent/tool caches (regenerable)
+.fast/
+__pycache__/
+*.pyc
+
 # local-only agent/tool configs
 .claude/settings.json
 .claude/helpers/
