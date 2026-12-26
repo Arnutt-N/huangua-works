@@ -703,7 +703,9 @@ export async function routeBotMessage(
           return { replies: [{ type: 'text', text: 'แนบครบ 5 รูปแล้วครับ รูปล่าสุดจึงไม่ได้เพิ่มในเรื่องนี้' }] };
         }
         const attachments = [...photos, { url: image.url, type: image.contentType, size: image.sizeBytes }];
-        const next = state.step === 'confirm' ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"' : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
+        const next = state.step === 'confirm'
+          ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"'
+          : state.editingField ? `ตอบคำถามขั้นนี้เพื่อกลับไปหน้าสรุปได้เลยครับ` : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
         const updated = { ...state, attachments };
         const attached: LineOutgoingMessage = { type: 'text', text: 'แนบรูปแล้ว ' + attachments.length + '/5 รูป ' + next };
         return {

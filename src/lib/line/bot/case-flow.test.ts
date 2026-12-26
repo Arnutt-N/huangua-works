@@ -1,6 +1,7 @@
 import { getTableName } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseFlowState } from './case-flow';
+import { hasCaseDraft } from './case-draft';
 
 // --- Mock @/lib/db so startCaseFlow / createCase don't hit real Postgres ---
 const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
@@ -358,6 +359,13 @@ describe('case-flow · หมวดถูกปิดระหว่าง state
     try {
       const result = await flow('ยืนยัน', staleConfirm);
       expect(result.state?.step).toBe('category');
+      expect(result.state?.title).toBe(staleConfirm.title);
+      expect(result.state?.description).toBe(staleConfirm.description);
+      expect(hasCaseDraft(result.state)).toBe(true);
+      // กันล้าง: พิมพ์ "แจ้งเรื่องใหม่" ระหว่างนี้ต้องถามก่อน ไม่ล้างคำตอบเดิม
+      const askNew = await flow('แจ้งเรื่องใหม่', result.state!);
+      expect(askNew.state?.title).toBe(staleConfirm.title);
+      expect(askNew.replies.some((r) => r.type === 'text' && (r.text ?? '').includes('ทำเรื่องเดิมต่อ'))).toBe(true);
       expect(result.replies.some((r) => r.type === 'text' && (r.text ?? '').includes('เลือกหมวดใหม่'))).toBe(true);
       expect(result.replies.some((r) => r.type === 'flex')).toBe(true);
     } finally {

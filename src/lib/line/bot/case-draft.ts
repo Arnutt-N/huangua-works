@@ -18,7 +18,8 @@ export const REPLACE_DRAFT_COMMAND = 'เริ่มเรื่องใหม
 
 /** มีข้อมูลที่ผู้ใช้ให้ไว้แล้วและจะหายถ้าเริ่มใหม่ — เลือกหมวดแล้ว หรือแนบรูปไว้ก่อนเลือกหมวด */
 export function hasCaseDraft(state: CaseFlowState | null): boolean {
-  return Boolean(state?.categoryId || state?.attachments?.length);
+  // § รวมคำตอบขั้นถัดไปด้วย — หลัง invalid_category categoryId เป็น undefined แต่คำตอบเดิมยังอยู่ ต้องกันล้างโดยไม่ถาม
+  return Boolean(state?.categoryId || state?.attachments?.length || state?.title || state?.description || state?.location || state?.phone);
 }
 
 /**
