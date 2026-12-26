@@ -365,6 +365,13 @@
       "when": 1796601490341,
       "tag": "0051_queue_notification_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798325138766,
+      "tag": "0052_case_status_notifications",
+      "breakpoints": true
     }
   ]
 }

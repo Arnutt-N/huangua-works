@@ -1133,6 +1133,31 @@ export const caseNotifications = pgTable(
   })
 );
 
+// § #304 durable outbox แจ้งเปลี่ยนสถานะให้ประชาชนทาง LINE — 1 transition = 1 แถว (ไม่มี unique(case_id))
+//   ต่างจาก case_notifications ที่เป็นแจ้งเรื่องใหม่ (1 เรื่อง 1 แถว); retryKey ส่งเป็น X-Line-Retry-Key ให้ LINE กันส่งซ้ำ
+export const caseStatusNotifications = pgTable(
+  'case_status_notifications',
+  {
+    id: text('id').primaryKey(),
+    createdAt: timestamp('created_at', { mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { mode: 'date' }).notNull().defaultNow(),
+    caseId: text('case_id').notNull().references(() => cases.id, { onDelete: 'cascade' }),
+    status: caseStatusEnum('status').notNull(),
+    deliveryStatus: text('delivery_status').notNull().default('pending'),
+    retryKey: text('retry_key').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    leaseOwner: text('lease_owner'),
+    claimedUntil: timestamp('claimed_until', { mode: 'date' }),
+    nextAttemptAt: timestamp('next_attempt_at', { mode: 'date' }),
+  },
+  (table) => ({
+    retryKeyUnique: unique('case_status_notifications_retry_key_uid').on(table.retryKey),
+    dueIdx: index('case_status_notifications_due_idx').on(table.deliveryStatus, table.nextAttemptAt),
+    caseIdx: index('case_status_notifications_case_idx').on(table.caseId),
+  })
+);
+
 // § checkpoint ต่อชุด multicast — เก็บสมาชิก/retry key ตอนเตรียมส่ง จะได้ไม่คำนวณใหม่ตอน recovery
 //   (raw id เก็บในรูป encrypt เหมือน line_users — ห้ามลง DB เป็น plaintext)
 export const chatBroadcastBatches = pgTable(

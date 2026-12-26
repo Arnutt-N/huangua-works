@@ -140,8 +140,8 @@ export async function replyMessage(replyToken: string, messages: LineOutgoingMes
   await postLine('/message/reply', { replyToken, messages }, { timeoutMs });
 }
 
-export async function pushMessage(to: string, messages: LineOutgoingMessage[], timeoutMs: number = REPLY_TIMEOUT_MS): Promise<void> {
-  await postLine('/message/push', { to, messages }, { timeoutMs });
+export async function pushMessage(to: string, messages: LineOutgoingMessage[], timeoutMs: number = REPLY_TIMEOUT_MS, retryKey?: string): Promise<void> {
+  await postLine('/message/push', { to, messages }, { timeoutMs, retryKey });
 }
 
 export async function sendTypingIndicator(chatId: string, loadingSeconds = 10): Promise<void> {
