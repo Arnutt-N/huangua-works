@@ -65,7 +65,6 @@ interface FormState {
   villageId: string;
   village: string;
   addr: string;
-  consent: boolean;
 }
 
 const initialForm: FormState = {
@@ -81,7 +80,6 @@ const initialForm: FormState = {
   villageId: '',
   village: '',
   addr: '',
-  consent: false,
 };
 
 type FieldErrors = Partial<Record<keyof FormState, string>>;
@@ -99,7 +97,6 @@ const INTAKE_FIELD_LABELS: Partial<Record<keyof FormState, string>> = {
   villageId: 'หมู่บ้าน',
   village: 'ชื่อหมู่บ้าน',
   addr: 'รายละเอียดเพิ่มเติม / จุดสังเกต',
-  consent: 'ความยินยอมเก็บรวบรวมข้อมูล',
 };
 
 const INTAKE_FIELD_DOM_IDS: Partial<Record<keyof FormState, string>> = {
@@ -115,7 +112,6 @@ const INTAKE_FIELD_DOM_IDS: Partial<Record<keyof FormState, string>> = {
   villageId: 'villageId',
   village: 'village',
   addr: 'addr',
-  consent: 'consent',
 };
 
 interface SubmitResult {
@@ -142,7 +138,6 @@ function validate(form: FormState, skipIdentity: boolean): FieldErrors {
   if (!form.provinceId) errors.provinceId = 'กรุณาเลือกจังหวัด';
   if (!form.districtId) errors.districtId = 'กรุณาเลือกอำเภอ';
   if (!form.subDistrictId) errors.subDistrictId = 'กรุณาเลือกตำบล';
-  if (!form.consent) errors.consent = 'กรุณายินยอมให้เก็บข้อมูลก่อนส่งเรื่อง';
 
   return errors;
 }
@@ -573,7 +568,6 @@ export function IntakeForm({
             subDistrictId: Number(form.subDistrictId),
             villageId: form.villageId ? Number(form.villageId) : undefined,
             village: form.village.trim() || undefined,
-            consent: form.consent,
             // § สัญญาณกันสแปม — ฟิลด์ลวง (บอทกรอก = โดนปฏิเสธ) + เวลา mount ฟอร์ม
             // (0 = effect ยังไม่รัน ส่ง undefined ให้ server ข้ามสัญญาณเวลาไป)
             websiteUrl,
@@ -1058,25 +1052,11 @@ export function IntakeForm({
         </div>
       </SectionCard>
 
-      {/* PDPA consent */}
+      {/* แจ้งทราบการคุ้มครองข้อมูลส่วนบุคคล — ฐานกฎหมายภารกิจบริการสาธารณะ ไม่ขอความยินยอม */}
       <div className="glass-panel rounded-xl p-6 shadow-sm sm:p-8">
-        <label className="border-border bg-surface-sunken/30 flex items-start gap-3 rounded-xl border p-4">
-          <input
-            id="consent"
-            type="checkbox"
-            aria-invalid={!!fieldErrors.consent || undefined}
-            aria-describedby={fieldErrors.consent ? 'consent-error' : undefined}
-            aria-label="ยินยอมให้เก็บข้อมูลตามกฎหมายว่าด้วยการคุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562"
-            className="mt-1 h-5 w-5 flex-none rounded border-border-strong text-accent-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong"
-            checked={form.consent}
-            onChange={(e) => updateField('consent', e.target.checked)}
-          />
-          <span className="text-sm text-ink">
-            ฉันยินยอมให้ อบต.หัวงัว เก็บรวบรวมและใช้ข้อมูลข้างต้นเพื่อดำเนินการเรื่องที่แจ้ง
-            ตามกฎหมายว่าด้วยการคุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562
-          </span>
-        </label>
-        <FieldError id="consent-error">{fieldErrors.consent}</FieldError>
+        <div className="border-border bg-surface-sunken/30 rounded-xl border p-4">
+          <p className="text-sm text-ink">{COPY.PDPA_PUBLIC_SERVICE_NOTICE}</p>
+        </div>
       </div>
 
       {/* actions */}

@@ -463,7 +463,7 @@ export function handoffNotifyFlex(): LineOutgoingMessage {
 // ─── ยืนยันเรื่อง (confirm bubble + ปุ่มแก้รายช่อง) ─────────────────────────
 
 /** ช่องที่แก้จาก bubble ยืนยันได้ — ตรงกับ step ของ case-flow ทีละตัว */
-export type ConfirmEditableField = 'category' | 'title' | 'description' | 'location';
+export type ConfirmEditableField = 'category' | 'title' | 'description' | 'phone' | 'location' | 'photos';
 
 /**
  * § postback protocol ของ bubble ยืนยัน — union ปิด (ไม่มี prefix match กว้างๆ)
@@ -475,7 +475,9 @@ export type CaseConfirmAction =
   | 'confirm:edit:category'
   | 'confirm:edit:title'
   | 'confirm:edit:description'
-  | 'confirm:edit:location';
+  | 'confirm:edit:phone'
+  | 'confirm:edit:location'
+  | 'confirm:edit:photos';
 
 /** ref = ลายนิ้วมือของข้อมูลบนการ์ด (draftRef) — null คือการ์ดรุ่นเก่าที่ปุ่มยังไม่พก ref */
 export interface CaseConfirmPostback {
@@ -489,7 +491,9 @@ const CONFIRM_ACTIONS: ReadonlySet<string> = new Set<string>([
   'confirm:edit:category',
   'confirm:edit:title',
   'confirm:edit:description',
+  'confirm:edit:phone',
   'confirm:edit:location',
+  'confirm:edit:photos',
 ]);
 
 /** แยก postback ดิบที่ข้าม boundary (webhook) เข้ามา — `<action>` หรือ `<action>:<ref>` นอกนั้นคืน null */
@@ -506,26 +510,32 @@ export interface CaseConfirmSummary {
   categoryName: string;
   title: string;
   description: string;
+  phone: string;
   location: string;
+  photoLabel: string;
 }
 
 const CONFIRM_FIELD_ROWS: ReadonlyArray<{ field: ConfirmEditableField; label: string; key: keyof CaseConfirmSummary }> = [
   { field: 'category', label: 'หมวดหมู่', key: 'categoryName' },
   { field: 'title', label: 'หัวข้อ', key: 'title' },
   { field: 'description', label: 'รายละเอียด', key: 'description' },
+  { field: 'phone', label: 'เบอร์โทรติดต่อ', key: 'phone' },
   { field: 'location', label: 'สถานที่', key: 'location' },
+  { field: 'photos', label: 'รูปแนบ', key: 'photoLabel' },
 ];
 
 /**
  * § LINE จำกัด altText ที่ 1500 UTF-16 code units เกินแล้วปฏิเสธทั้งคำขอ (400) ข้อความอื่นใน
- * reply เดียวกันหายไปด้วย — ตัดเฉพาะคำตอบของผู้ใช้ (รวมไม่เกิน 1000) ข้อความยินยอมต้องอยู่ครบ
+ * reply เดียวกันหายไปด้วย — ตัดเฉพาะคำตอบของผู้ใช้ ข้อความแจ้งทราบ PDPA ต้องอยู่ครบ
  * body ของ bubble ยังแสดงคำตอบเต็ม
  */
 const ALT_TEXT_FIELD_MAX: Record<keyof CaseConfirmSummary, number> = {
   categoryName: 100,
-  title: 200,
-  description: 500,
-  location: 200,
+  title: 180,
+  description: 420,
+  phone: 20,
+  location: 180,
+  photoLabel: 40,
 };
 
 function clipForAltText(summary: CaseConfirmSummary, key: keyof CaseConfirmSummary): string {
@@ -537,11 +547,10 @@ function clipForAltText(summary: CaseConfirmSummary, key: keyof CaseConfirmSumma
 }
 
 /**
- * bubble สรุปก่อนส่งเรื่อง — 4 แถวช่อง + ปุ่มแก้ไขรายช่อง (postback) + ยืนยัน/ยกเลิก
+ * bubble สรุปก่อนส่งเรื่อง — 6 แถวช่อง (รวมเบอร์โทรและรูปแนบ) + ปุ่มแก้ไขรายช่อง + ยืนยัน/ยกเลิก
  *
- * § consentNotice ต้องเป็น BOT_CONSENT_NOTICE จาก case-flow (ส่งเข้ามาเป็น param
- * แทน import ตรงเพื่อเลี่ยง import cycle flex <-> case-flow) — ข้อความนี้อยู่ในทั้ง
- * body และ altText เพราะ createCase บันทึก consent via line_bot_submit ทันทีที่ยืนยัน
+ * § consentNotice (ข้อความแจ้งทราบ PDPA) ส่งเข้ามาเป็น param จาก case-flow เพื่อเลี่ยง
+ * import cycle — ข้อความนี้แสดงทั้งใน body และ altText
  */
 export function caseConfirmFlex(
   summary: CaseConfirmSummary,
@@ -549,7 +558,7 @@ export function caseConfirmFlex(
   ref: string,
 ): LineOutgoingMessage {
   const altText =
-    `สรุปเรื่องที่แจ้ง:\n\nหมวดหมู่: ${clipForAltText(summary, 'categoryName')}\nหัวข้อ: ${clipForAltText(summary, 'title')}\nรายละเอียด: ${clipForAltText(summary, 'description')}\nสถานที่: ${clipForAltText(summary, 'location')}\n\n${consentNotice}\n\nกดปุ่ม "ยืนยัน" เพื่อส่งเรื่อง หรือพิมพ์ "ยืนยัน" / "ยกเลิก" ได้เช่นกัน`;
+    `สรุปเรื่องที่แจ้ง:\n\nหมวดหมู่: ${clipForAltText(summary, 'categoryName')}\nหัวข้อ: ${clipForAltText(summary, 'title')}\nรายละเอียด: ${clipForAltText(summary, 'description')}\nเบอร์โทรติดต่อ: ${clipForAltText(summary, 'phone')}\nสถานที่: ${clipForAltText(summary, 'location')}\nรูปแนบ: ${clipForAltText(summary, 'photoLabel')}\n\n${consentNotice}\n\nกดปุ่ม "ยืนยัน" เพื่อส่งเรื่อง หรือพิมพ์ "ยืนยัน" / "ยกเลิก" ได้เช่นกัน`;
 
   return {
     type: 'flex',
@@ -625,7 +634,7 @@ export function caseConfirmFlex(
               displayText: 'ยืนยัน',
             },
             style: 'primary',
-            color: FLEX_THEME.success,
+            color: FLEX_THEME.headerBg,
             height: 'sm',
           },
           {

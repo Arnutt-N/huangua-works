@@ -31,6 +31,7 @@ export function draftRef(state: CaseFlowState): string {
     state.title ?? null,
     state.description ?? null,
     state.location ?? null,
+    state.phone ?? null,
     state.attachments?.map((photo) => photo.url) ?? [],
   ];
   return createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16);

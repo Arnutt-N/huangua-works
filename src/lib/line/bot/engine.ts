@@ -12,7 +12,7 @@ import { csatThankYou, parseCsatPostback, recordCsatResponse, resolveCsatRoundTi
 import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
 import { parseResponseText } from './response-parser';
-import {
+import { photosPromptMessage,
   startCaseFlow,
   processCaseFlow,
   handleConfirmPostback,
@@ -709,7 +709,10 @@ export async function routeBotMessage(
         return {
           state: updated,
           // § รูปใหม่ทำให้ปุ่มบนการ์ดเดิมใช้ไม่ได้ (draftRef เปลี่ยน) — ต้องส่งการ์ดใหม่ให้กด
-          replies: state.step === 'confirm' ? [attached, buildConfirmReply(updated)] : [attached],
+          //   ขั้น photos ส่งปุ่ม quickReply ให้กดไปหน้าสรุปได้ทันทีแทน
+          replies: state.step === 'confirm'
+            ? [attached, buildConfirmReply(updated)]
+            : state.step === 'photos' ? [photosPromptMessage(updated)] : [attached],
         };
       }
     }
