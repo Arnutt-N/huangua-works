@@ -3,9 +3,9 @@
  * ใช้ delta ก่อน-หลัง insert เพื่อไม่ชนกับข้อมูลเดิมใน DB ร่วม และลบเฉพาะแถวของตัวเองใน finally
  * รัน: TZ=UTC npx vitest run --config vitest.integration.config.ts src/lib/pmqa/query.integration.test.ts
  */
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, lte } from 'drizzle-orm';
 import { afterAll, describe, expect, test } from 'vitest';
-import { closeDb, getDb } from '@/lib/db';
+import { getDb } from '@/lib/db';
 import { cases } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { getPmqaReportData } from './query';
@@ -15,7 +15,6 @@ const ids = Array.from({ length: 4 }, () => generateId());
 afterAll(async () => {
   const db = await getDb();
   for (const id of ids) await db.delete(cases).where(eq(cases.id, id)).catch(() => undefined);
-  await closeDb();
 });
 
 describe('getPmqaReportData · ปีงบตาม Asia/Bangkok (integration)', () => {
@@ -49,7 +48,7 @@ describe('getPmqaReportData · ปีงบตาม Asia/Bangkok (integration)'
         await db.insert(cases).values({
           ...base,
           id: ids[i]!,
-          trackingCode: `HG${String(800000000 + Math.floor(Math.random() * 9999999)).slice(0, 9)}`,
+          trackingCode: null,
           createdAt: new Date(points[i]!),
         });
       }
@@ -66,8 +65,21 @@ describe('getPmqaReportData · ปีงบตาม Asia/Bangkok (integration)'
 
       expect(after71.totalCases - before71.totalCases).toBe(1);
       expect(after71.monthlyBreakdown[0]!.total - before71.monthlyBreakdown[0]!.total).toBe(1);
+
+      // § ยืนยันขอบเขต SQL ของแถวทดสอบโดยตรงด้วยเช่นกัน เผื่อมี writer อื่น insert แทรกระหว่างวัด delta
+      const range70 = getFiscalYearRangeForAssert(2570);
+      const own70 = await db.select({ id: cases.id }).from(cases).where(and(eq(cases.title, base.title), gte(cases.createdAt, range70.start), lte(cases.createdAt, range70.end)));
+      expect(own70).toHaveLength(2);
     } finally {
       for (const id of ids) await db.delete(cases).where(eq(cases.id, id));
     }
   }, 60_000);
 });
+
+function getFiscalYearRangeForAssert(be: number) {
+  const y = be - 543;
+  return {
+    start: new Date(`${y - 1}-10-01T00:00:00.000+07:00`),
+    end: new Date(`${y}-09-30T23:59:59.999+07:00`),
+  };
+}
