@@ -12,6 +12,7 @@ export { recordIntakeConsent, type IntakeConsentVia } from './consent-policy';
 export {
   findTrackableCase,
   findTrackableCaseStatus,
+  latestSubmittedTrackingCode,
   listMyCases,
   type MyCaseItem,
   type TrackedCaseStatus,

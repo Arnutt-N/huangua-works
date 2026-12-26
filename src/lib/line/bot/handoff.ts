@@ -14,6 +14,9 @@ export async function isHandoffRequest(text: string, context?: DbOrTx, scope?: C
   return keywords.some((kw) => normalized.includes(kw.toLowerCase()));
 }
 
+// § ข้อความที่ปุ่มของระบบส่งเอง (rich menu, contactFlex) — ระหว่างกรอกต้องใช้ได้แม้ผู้ดูแลเปลี่ยน handoff_keywords
+const STAFF_BUTTON_TEXTS = ['ติดต่อเจ้าหน้าที่', 'แชทกับเจ้าหน้าที่'];
+
 /**
  * § ใช้ระหว่างกรอกเรื่องแทน isHandoffRequest — keyword มีคำว่า "เจ้าหน้าที่" ถ้าจับด้วย includes
  * รายละเอียดอย่าง "ยังไม่มีเจ้าหน้าที่เข้ามาดำเนินการ" จะกลายเป็นการขอคุยกับเจ้าหน้าที่
@@ -21,7 +24,7 @@ export async function isHandoffRequest(text: string, context?: DbOrTx, scope?: C
 export async function isHandoffCommand(text: string, context?: DbOrTx, scope?: ChatSettingsScope): Promise<boolean> {
   const keywords = await getChatSetting('handoff_keywords', context, scope);
   const command = commandText(text);
-  return keywords.some((kw) => commandText(kw) === command);
+  return [...STAFF_BUTTON_TEXTS, ...keywords].some((kw) => commandText(kw) === command);
 }
 
 export async function triggerHandoff(

@@ -469,7 +469,7 @@ export type ConfirmEditableField = 'category' | 'title' | 'description' | 'locat
  * § postback protocol ของ bubble ยืนยัน — union ปิด (ไม่มี prefix match กว้างๆ)
  * engine แยก confirm:* ออกจาก postback อื่นด้วย parseConfirmPostback เท่านั้น
  */
-export type CaseConfirmPostbackData =
+export type CaseConfirmAction =
   | 'confirm:ok'
   | 'confirm:cancel'
   | 'confirm:edit:category'
@@ -477,7 +477,13 @@ export type CaseConfirmPostbackData =
   | 'confirm:edit:description'
   | 'confirm:edit:location';
 
-const CONFIRM_POSTBACKS: ReadonlySet<string> = new Set<string>([
+/** ref = ลายนิ้วมือของข้อมูลบนการ์ด (draftRef) — null คือการ์ดรุ่นเก่าที่ปุ่มยังไม่พก ref */
+export interface CaseConfirmPostback {
+  action: CaseConfirmAction;
+  ref: string | null;
+}
+
+const CONFIRM_ACTIONS: ReadonlySet<string> = new Set<string>([
   'confirm:ok',
   'confirm:cancel',
   'confirm:edit:category',
@@ -486,10 +492,14 @@ const CONFIRM_POSTBACKS: ReadonlySet<string> = new Set<string>([
   'confirm:edit:location',
 ]);
 
-/** แยก postback ดิบที่ข้าม boundary (webhook) เข้ามา — ไม่ใช่สมาชิก union คืน null */
-export function parseConfirmPostback(data: string): CaseConfirmPostbackData | null {
-  if (!CONFIRM_POSTBACKS.has(data)) return null;
-  return data as CaseConfirmPostbackData;
+/** แยก postback ดิบที่ข้าม boundary (webhook) เข้ามา — `<action>` หรือ `<action>:<ref>` นอกนั้นคืน null */
+export function parseConfirmPostback(data: string): CaseConfirmPostback | null {
+  if (CONFIRM_ACTIONS.has(data)) return { action: data as CaseConfirmAction, ref: null };
+  const cut = data.lastIndexOf(':');
+  const action = data.slice(0, cut);
+  const ref = data.slice(cut + 1);
+  if (!CONFIRM_ACTIONS.has(action) || !/^[0-9a-f]{16}$/.test(ref)) return null;
+  return { action: action as CaseConfirmAction, ref };
 }
 
 export interface CaseConfirmSummary {
@@ -533,7 +543,11 @@ function clipForAltText(summary: CaseConfirmSummary, key: keyof CaseConfirmSumma
  * แทน import ตรงเพื่อเลี่ยง import cycle flex <-> case-flow) — ข้อความนี้อยู่ในทั้ง
  * body และ altText เพราะ createCase บันทึก consent via line_bot_submit ทันทีที่ยืนยัน
  */
-export function caseConfirmFlex(summary: CaseConfirmSummary, consentNotice: string): LineOutgoingMessage {
+export function caseConfirmFlex(
+  summary: CaseConfirmSummary,
+  consentNotice: string,
+  ref: string,
+): LineOutgoingMessage {
   const altText =
     `สรุปเรื่องที่แจ้ง:\n\nหมวดหมู่: ${clipForAltText(summary, 'categoryName')}\nหัวข้อ: ${clipForAltText(summary, 'title')}\nรายละเอียด: ${clipForAltText(summary, 'description')}\nสถานที่: ${clipForAltText(summary, 'location')}\n\n${consentNotice}\n\nกดปุ่ม "ยืนยัน" เพื่อส่งเรื่อง หรือพิมพ์ "ยืนยัน" / "ยกเลิก" ได้เช่นกัน`;
 
@@ -570,7 +584,7 @@ export function caseConfirmFlex(summary: CaseConfirmSummary, consentNotice: stri
                 action: {
                   type: 'postback',
                   label: 'แก้ไข',
-                  data: `confirm:edit:${row.field}`,
+                  data: `confirm:edit:${row.field}:${ref}`,
                   displayText: `แก้${row.label}`,
                 },
                 style: 'link',
@@ -607,7 +621,7 @@ export function caseConfirmFlex(summary: CaseConfirmSummary, consentNotice: stri
             action: {
               type: 'postback',
               label: 'ยืนยันส่งเรื่อง',
-              data: 'confirm:ok',
+              data: `confirm:ok:${ref}`,
               displayText: 'ยืนยัน',
             },
             style: 'primary',
@@ -619,7 +633,7 @@ export function caseConfirmFlex(summary: CaseConfirmSummary, consentNotice: stri
             action: {
               type: 'postback',
               label: 'ยกเลิก',
-              data: 'confirm:cancel',
+              data: `confirm:cancel:${ref}`,
               displayText: 'ยกเลิก',
             },
             style: 'secondary',
