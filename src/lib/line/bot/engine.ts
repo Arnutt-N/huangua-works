@@ -16,11 +16,12 @@ import { photosPromptMessage,
   startCaseFlow,
   processCaseFlow,
   handleConfirmPostback,
+  photoChoice,
   handleCaseGeoPostback,
   buildConfirmReply,
   type CaseFlowState,
 } from './case-flow';
-import { draftKeptNotice, hasCaseDraft, isNewCaseRequest } from './case-draft';
+import { draftKeptNotice, hasCaseDraft, isNewCaseRequest, photoKeptNotice } from './case-draft';
 import { geoPromptMessage, isGeoStep, parseGeoPostback } from './geo-flow';
 import { commandText } from './command-text';
 import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
@@ -754,7 +755,9 @@ export async function routeBotMessage(
   //   ล้างฉบับร่างจากตรงนี้ — "แจ้งเรื่องใหม่" ระหว่างกรอกให้ processCaseFlow ถามก่อนแทนที่
   const drafting = hasCaseDraft(botState);
   const leaveCategoryMenu = botState?.step === 'category' && !drafting ? { state: null as CaseFlowState | null } : {};
-  if (!drafting && isNewCaseRequest(text)) {
+  // § choosePhotos ของผู้ใช้คนนี้ให้ processCaseFlow ถามก่อนแทนที่ — ห้าม startCaseFlow ล้างรูปที่รอเลือก
+  const ownPhotoChoice = botState?.step === 'choosePhotos' && recentForSender(botState);
+  if (!drafting && !ownPhotoChoice && isNewCaseRequest(text)) {
     const recent = botState?.step === 'recentPhotos' ? recentAtEvent(botState) : [];
     if (recent.length) return {
       state: { ...botState, step: 'choosePhotos', recent, choiceAt: event.timestamp },
@@ -765,10 +768,11 @@ export async function routeBotMessage(
   }
 
   if (normalized.startsWith('ติดตาม')) {
-    // § จุดท้ายข้อความมาได้ทั้งหลังเลข ("…789. คะ") และหลังคำลงท้าย ("…789 ครับ.")
-    const code = commandText(text.trim().replace(/\.+$/, ''))
+    // § รองรับคำลงท้ายแบบ "นะคะ" / "นะครับ" ด้วย ให้เท่ากับ "ครับ" — เฉพาะสายติดตามนี้ ไม่แตะ commandText กลาง
+    const trackClean = text.trim().toLowerCase().replace(/[.\s]*(?:นะ)?(?:ครับ|คับ|ค่ะ|คะ)[.\s]*$/i, '').replace(/\.+$/, '');
+    const code = trackClean
       .replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*:?/, '')
-      .replace(/\.+$/, '')
+      .replace(/[\s.]+$/g, '')
       .trim()
       .toUpperCase();
     if (!code) return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }], ...leaveCategoryMenu };
@@ -801,7 +805,10 @@ export async function routeBotMessage(
     const replies: LineOutgoingMessage[] = open
       ? await triggerHandoff(db, conversationId, afterCommit)
       : [{ type: 'text', text: outsideBusinessHoursText(hours) }];
-    return { ...leaveCategoryMenu, replies: drafting ? [...replies, draftKeptNotice(open)] : replies };
+    let kept = replies;
+    if (drafting) kept = [...replies, draftKeptNotice(open)];
+    else if (botState.step === 'choosePhotos') kept = [...replies, photoKeptNotice(open)];
+    return { ...leaveCategoryMenu, replies: kept };
   }
   if (inFlow) {
     const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);
@@ -866,16 +873,6 @@ async function trackCase(db: Db, trackingCode: string): Promise<LineOutgoingMess
     return [{ type: 'text', text: `ไม่พบเรื่องเลข ${trackingCode} กรุณาตรวจสอบเลขติดตามอีกครั้ง` }];
   }
   return [caseStatusFlex(view.trackingCode, view.status, view.title)];
-}
-
-function photoChoice(count: number): LineOutgoingMessage {
-  return {
-    type: 'text',
-    text: 'ใช้รูปที่เพิ่งส่งทั้ง ' + count + ' รูปในเรื่องนี้ไหมครับ? เลือกภายใน 5 นาที',
-    quickReply: { items: ['ใช้รูป', 'ไม่ใช้รูป'].map(label => ({
-      type: 'action', action: { type: 'message', label, text: label },
-    })) },
-  };
 }
 
 // § เขียนได้เฉพาะใน transaction ตอน commitEffects — ห้ามเรียกจาก routeBotMessage
