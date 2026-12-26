@@ -50,6 +50,14 @@ export function normalizeTrackingCode(input: string): string | null {
 }
 
 /**
+ * ดูเหมือนเลขติดตามที่พิมพ์มา แม้ผิดรูปแบบ (หลักขาด/เกิน ปนตัวอักษร)
+ * § บอทใช้แยกเลขพิมพ์ผิดออกจากประโยคที่ขึ้นต้นด้วย "ติดตาม" ระหว่างกรอกเรื่อง
+ */
+export function looksLikeTrackingCode(input: string): boolean {
+  return /^(?:H[NG])?[\s-]*\d[\dA-Z\s-]*$/i.test(input);
+}
+
+/**
  * Format tracking code ให้อ่านง่ายบนหน้าจอ: `HG 4837 2915 6`
  * (เว้นวรรคทุก 4 ตัว หลัง prefix)
  * § รับทั้ง HG และ HN เพื่อ format เลขเก่าได้ด้วย

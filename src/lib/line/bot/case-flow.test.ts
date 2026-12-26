@@ -1,5 +1,5 @@
 import { getTableName } from 'drizzle-orm';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseFlowState } from './case-flow';
 
 // --- Mock @/lib/db so startCaseFlow / createCase don't hit real Postgres ---
@@ -62,7 +62,18 @@ vi.mock('@/lib/db', () => ({
   getDb: vi.fn(async () => mockDb),
 }));
 
+// § mock เฉพาะ latestSubmittedTrackingCode — createCase ยังใช้ resolveCitizen / recordIntakeConsent ตัวจริง
+const { latestCodeMock } = vi.hoisted(() => ({
+  latestCodeMock: vi.fn(async (_lineUserId: string): Promise<string | null> => null),
+}));
+vi.mock('@/lib/cases/citizen-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/cases/citizen-access')>()),
+  latestSubmittedTrackingCode: latestCodeMock,
+}));
+
 const { startCaseFlow, processCaseFlow, handleConfirmPostback, BOT_CONSENT_NOTICE } = await import('./case-flow');
+
+const { parseConfirmPostback } = await import('../messages/flex');
 
 const LINE_USER_ID = 'U1234567890abcdef';
 
@@ -84,6 +95,20 @@ function firstReplyAltText(result: { replies: Array<{ type: string; altText?: st
   const r = result.replies[0];
   if (r?.type !== 'flex' || typeof r.altText !== 'string') throw new Error('expected flex reply with altText');
   return r.altText;
+}
+
+/** กดปุ่มด้วยข้อมูล postback ดิบแบบที่ webhook ส่งมา */
+function press(data: string, st: CaseFlowState | null) {
+  return handleConfirmPostback(mockDb as never, parseConfirmPostback(data)!, st, LINE_USER_ID);
+}
+
+/** ข้อมูลของปุ่มบนการ์ดสรุปที่โค้ดสร้างจริงของ st — ไม่คำนวณ ref ในเทสต์ */
+async function buttonOf(action: string, st: CaseFlowState): Promise<string> {
+  const { replies } = await flow('ทำเรื่องเดิมต่อ', st);
+  const data = [...JSON.stringify(replies).matchAll(/"data":"([^"]+)"/g)].map((m) => m[1]!);
+  const found = data.find((d) => d === action || d.startsWith(`${action}:`));
+  if (!found) throw new Error(`no ${action} button on card`);
+  return found;
 }
 
 describe('case-flow · processCaseFlow · category step', () => {
@@ -258,6 +283,8 @@ describe('case-flow · processCaseFlow · confirm step', () => {
   // ต้องไม่ถือเป็นความยินยอม และข้อความขอความยินยอมบอกไว้แค่ "ยืนยัน" จึงไม่รับ ใช่/ok
   it.each([
     'ยังไม่ยืนยัน',
+    'ยังไม่ยืนยันคะ',
+    'ไม่ยืนยันคับ',
     'ขออ่านก่อนยืนยัน',
     'ไม่ยกเลิก',
     'ไม่ยืนยัน ขอยกเลิก',
@@ -275,13 +302,13 @@ describe('case-flow · processCaseFlow · confirm step', () => {
     expect(summary).toContain(confirmState.title);
   });
 
-  it.each(['ยืนยันครับ', 'ยืนยันค่ะ', ' ยืนยัน '])('"%s" ยังเป็นคำยืนยัน', async (text) => {
+  it.each(['ยืนยันครับ', 'ยืนยันค่ะ', 'ยืนยันคับ', 'ยืนยันคะ', ' ยืนยัน '])('"%s" ยังเป็นคำยืนยัน', async (text) => {
     const result = await flow(text, confirmState);
     expect(result.state).toBeNull();
     expect(firstReplyText(result)).toContain('เลขติดตาม');
   });
 
-  it.each(['ยกเลิกครับ', 'ยกเลิกค่ะ'])('"%s" ยังเป็นคำยกเลิก', async (text) => {
+  it.each(['ยกเลิกครับ', 'ยกเลิกค่ะ', 'ยกเลิกคับ', 'ยกเลิกคะ'])('"%s" ยังเป็นคำยกเลิก', async (text) => {
     mockDb.insert.mockClear();
     const result = await flow(text, confirmState);
     expect(result.state).toBeNull();
@@ -337,8 +364,9 @@ describe('case-flow · handleConfirmPostback · edit round-trip', () => {
     location: 'หน้าวัด ม.3',
   };
 
-  function postback(data: Parameters<typeof handleConfirmPostback>[1], st: CaseFlowState | null) {
-    return handleConfirmPostback(mockDb as never, data, st, LINE_USER_ID);
+  /** กดปุ่มบนการ์ดของ st เอง */
+  async function postback(action: string, st: CaseFlowState) {
+    return press(await buttonOf(action, st), st);
   }
 
   it('confirm:ok submits (same path as typing ยืนยัน) → tracking code', async () => {
@@ -407,11 +435,6 @@ describe('case-flow · handleConfirmPostback · edit round-trip', () => {
     expect(firstReplyAltText(back)).toContain('ไฟฟ้า-แสงสว่าง');
   });
 
-  it('returns null outside confirm step (stale postback → engine stays log-only)', async () => {
-    expect(await postback('confirm:ok', state('title', { categoryId: 'cat-road' }))).toBeNull();
-    expect(await postback('confirm:edit:title', null)).toBeNull();
-  });
-
   it('text ยืนยัน/ยกเลิก still works after an edit round-trip (backward compat)', async () => {
     const edit = await postback('confirm:edit:location', confirmState);
     const back = await flow('ที่เดิม', edit!.state);
@@ -429,4 +452,183 @@ it('แนบรูปก่อนแจ้งเฉพาะเมื่อเ�
   expect((await choose('ใช้รูป')).state).toEqual({ step: 'category', attachments: [photo] });
   expect((await choose('ไม่ใช้รูป')).state).toEqual({ step: 'category' });
   expect((await choose('ยกเลิก')).state).toBeNull();
+});
+
+describe('case-flow · ปุ่มบนการ์ดมีผลเฉพาะเมื่อตรงกับฉบับร่างปัจจุบัน', () => {
+  // § createCase รับเฉพาะไฟล์แนบที่อยู่ใน storage ของระบบ — ตั้ง env ให้ URL ของเทสต์ผ่านด่านนั้น
+  const STORAGE = 'https://abc.supabase.co/storage/v1/s3';
+  const PHOTO_A = { url: `${STORAGE}/media/cases/a.jpg`, type: 'image/jpeg', size: 123 };
+  const PHOTO_B = { url: `${STORAGE}/media/cases/b.jpg`, type: 'image/jpeg', size: 456 };
+  const draft: CaseFlowState = {
+    step: 'confirm',
+    categoryId: 'cat-road',
+    categoryName: 'ถนน-ทางเท้า',
+    title: 'ถนนพัง',
+    description: 'มีหลุมบ่อใหญ่',
+    location: 'หน้าวัด ม.3',
+    attachments: [PHOTO_A],
+  };
+  const ACTIONS = ['confirm:ok', 'confirm:cancel', 'confirm:edit:title'] as const;
+
+  beforeEach(() => {
+    vi.stubEnv('S3_ENDPOINT', STORAGE);
+    vi.stubEnv('S3_BUCKET', 'media');
+    mockDb.insert.mockClear();
+    latestCodeMock.mockReset();
+    latestCodeMock.mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /** ปุ่มไม่มีผล: ฉบับร่างเดิม ไม่สร้างเรื่อง/ความยินยอม แล้วถามคำถามของฉบับร่างปัจจุบันอีกครั้ง */
+  async function expectUntouched(button: string, current: CaseFlowState) {
+    const result = await press(button, current);
+    expect(result.state).toEqual(current);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(result.replies).toHaveLength(2);
+    expect(result.replies[0]?.type).toBe('text');
+    expect(result.replies[1]).toEqual((await flow('ทำเรื่องเดิมต่อ', current)).replies[0]);
+  }
+
+  async function expectSubmitted(button: string, current: CaseFlowState) {
+    const result = await press(button, current);
+    expect(result.state).toBeNull();
+    expect(firstReplyText(result)).toContain('เลขติดตาม');
+    expect(mockDb.insert).toHaveBeenCalled();
+  }
+
+  it('ปุ่มของการ์ดปัจจุบันมีผลทั้ง ส่ง ยกเลิก และแก้ไข', async () => {
+    await expectSubmitted(await buttonOf('confirm:ok', draft), draft);
+    expect((await press(await buttonOf('confirm:cancel', draft), draft)).state).toBeNull();
+    expect((await press(await buttonOf('confirm:edit:title', draft), draft)).state).toMatchObject({ step: 'title' });
+  });
+
+  it.each(ACTIONS)('§ การ์ดของเรื่องที่ยกเลิกไปแล้ว กด %s ไม่แตะเรื่องใหม่ที่รอยืนยัน', async (action) => {
+    const oldButton = await buttonOf(action, draft);
+    expect((await press(await buttonOf('confirm:cancel', draft), draft)).state).toBeNull();
+    await expectUntouched(oldButton, { ...draft, title: 'ไฟถนนดับ', description: 'ดับมาสามคืน' });
+  });
+
+  it.each(ACTIONS)('§ การ์ดของเรื่องที่ยกเลิกไปแล้ว กด %s ไม่แตะเรื่องใหม่ที่กรอกค้าง', async (action) => {
+    const oldButton = await buttonOf(action, draft);
+    await expectUntouched(oldButton, { step: 'description', categoryId: 'cat-elec', categoryName: 'ไฟฟ้า-แสงสว่าง', title: 'ไฟถนนดับ' });
+  });
+
+  it.each<[string, Partial<CaseFlowState>]>([
+    ['หมวด', { categoryId: 'cat-elec', categoryName: 'ไฟฟ้า-แสงสว่าง' }],
+    ['หัวข้อ', { title: 'ไฟถนนดับ' }],
+    ['รายละเอียด', { description: 'ดับมาสามคืน' }],
+    ['สถานที่', { location: 'หน้าโรงเรียน ม.5' }],
+    ['รูป', { attachments: [PHOTO_B] }],
+  ])('§ %sต่างจากการ์ดเพียงช่องเดียว ปุ่มยืนยันก็ไม่ส่งเรื่อง', async (_field, change) => {
+    await expectUntouched(await buttonOf('confirm:ok', draft), { ...draft, ...change });
+  });
+
+  it('§ การ์ดก่อนแก้ข้อมูลใช้ส่งเรื่องไม่ได้ การ์ดใหม่ใช้ได้', async () => {
+    const oldButton = await buttonOf('confirm:ok', draft);
+    const edit = await press(await buttonOf('confirm:edit:title', draft), draft);
+    const after = (await flow('ถนนพังเพิ่มอีกจุด', edit.state)).state!;
+    await expectUntouched(oldButton, after);
+    await expectSubmitted(await buttonOf('confirm:ok', after), after);
+  });
+
+  it('ระหว่างแก้ช่องแต่ยังไม่ตอบ ข้อมูลยังเหมือนเดิม ปุ่มของการ์ดล่าสุดจึงยังใช้ได้', async () => {
+    const button = await buttonOf('confirm:ok', draft);
+    const edit = await press(await buttonOf('confirm:edit:title', draft), draft);
+    await expectSubmitted(button, edit.state!);
+  });
+
+  it('§ การ์ดก่อนเพิ่มรูปใช้ส่งเรื่องไม่ได้ การ์ดใหม่ใช้ได้', async () => {
+    const oldButton = await buttonOf('confirm:ok', draft);
+    const after: CaseFlowState = { ...draft, attachments: [PHOTO_A, PHOTO_B] };
+    await expectUntouched(oldButton, after);
+    await expectSubmitted(await buttonOf('confirm:ok', after), after);
+  });
+
+  it.each(ACTIONS)('§ การ์ดรุ่นเก่าไม่มี ref (%s) → ได้การ์ดใหม่ ไม่ทำตามปุ่ม', async (action) => {
+    await expectUntouched(action, draft);
+  });
+
+  it('§ jsonb ไม่รักษาลำดับ key — ข้อมูลเดิมที่เรียง key ต่างกันยังตรงกับปุ่ม', async () => {
+    const reordered: CaseFlowState = {
+      attachments: [{ size: PHOTO_A.size, type: PHOTO_A.type, url: PHOTO_A.url }],
+      location: draft.location,
+      description: draft.description,
+      title: draft.title,
+      categoryName: draft.categoryName,
+      categoryId: draft.categoryId,
+      step: 'confirm',
+    };
+    await expectSubmitted(await buttonOf('confirm:ok', draft), reordered);
+  });
+
+  it('§ กดยืนยันซ้ำหลังส่งแล้ว → บอกเลขเรื่องที่ส่งไป ไม่สร้างเรื่องซ้ำ', async () => {
+    const button = await buttonOf('confirm:ok', draft);
+    const code = firstReplyText(await press(button, draft)).match(/HG\d{9}/)![0];
+    latestCodeMock.mockImplementation(async (id) => (id === LINE_USER_ID ? code : null));
+    mockDb.insert.mockClear();
+
+    const again = await press(button, null);
+
+    expect(again.state).toBeNull();
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(again.replies).toHaveLength(1);
+    expect(firstReplyText(again)).toContain(`ติดตาม ${code}`);
+  });
+
+  it.each([
+    ['ไม่มี state', null],
+    ['อยู่ที่เมนูหมวดโดยยังไม่มีข้อมูล', { step: 'category' } as CaseFlowState],
+  ])('§ การ์ดเก่าขณะ%s และไม่เคยมีเรื่อง → บอกให้เริ่มใหม่ ไม่แตะ state', async (_label, before) => {
+    const result = await press(await buttonOf('confirm:ok', draft), before);
+    expect(result.state).toEqual(before);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(result.replies).toHaveLength(1);
+    expect(firstReplyText(result)).toContain('แจ้งเรื่องใหม่');
+    expect(firstReplyText(result)).not.toContain('ติดตาม ');
+  });
+
+  it('§ กดปุ่มการ์ดเก่าระหว่างขั้นเลือกรูป → ให้เลือกรูปต่อ ไม่ล้างรูปที่รอเลือกและไม่แนะนำเริ่มใหม่', async () => {
+    const photo = { url: PHOTO_A.url, type: PHOTO_A.type, size: PHOTO_A.size };
+    const before: CaseFlowState = {
+      step: 'choosePhotos', recent: [{ photo, at: 1000 }], choiceAt: Date.now(),
+    };
+    const result = await press(await buttonOf('confirm:ok', draft), before);
+    expect(result.state).toEqual(before);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(result.replies).toHaveLength(1);
+    expect(firstReplyText(result)).toContain('ใช้รูป');
+    expect(firstReplyText(result)).not.toContain('แจ้งเรื่องใหม่');
+  });
+});
+
+describe('case-flow · หมวดที่ไม่รู้จักครบ 3 ครั้งต้องไม่ล้างฉบับร่าง', () => {
+  const photo = { url: 'https://example.org/a.jpg', type: 'image/jpeg', size: 123 };
+
+  it.each([
+    ['แนบรูปไว้ก่อนเลือกหมวด', { step: 'category', attachments: [photo], missCount: 2 } as CaseFlowState],
+    ['กำลังแก้หมวด', {
+      step: 'category', editingField: 'category', missCount: 2, categoryId: 'cat-road', categoryName: 'ถนน-ทางเท้า',
+      title: 'ถนนพัง', description: 'มีหลุมบ่อใหญ่', location: 'หน้าวัด ม.3',
+    } as CaseFlowState],
+  ])('§ %s → ข้อมูลครบ ได้เมนูหมวดอีกครั้ง', async (_label, before) => {
+    const result = await flow('xxx', before);
+    expect(result.state).toEqual({ ...before, missCount: 0 });
+    expect(result.replies).toHaveLength(2);
+    expect(result.replies[0]).toMatchObject({ type: 'text', text: expect.stringContaining('ติดต่อเจ้าหน้าที่') });
+    expect(result.replies[1]).toMatchObject({ type: 'flex', altText: 'เลือกหมวดหมู่เรื่องที่แจ้ง' });
+  });
+});
+
+it.each([
+  ['ใช้รูปคะ', true],
+  ['ใช้รูป ครับ', true],
+  ['ไม่ใช้รูปคับ', false],
+])('เลือกรูปด้วย "%s" ได้', async (text, attached) => {
+  const photo = { url: 'https://example.org/a.jpg', type: 'image/jpeg', size: 123 };
+  const result = await processCaseFlow(mockDb as never, text, {
+    step: 'choosePhotos', recent: [{ photo, at: 1000 }], choiceAt: 2000,
+  }, 'u', 3000);
+  expect(result.state).toEqual(attached ? { step: 'category', attachments: [photo] } : { step: 'category' });
 });

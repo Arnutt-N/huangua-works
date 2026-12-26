@@ -12,8 +12,14 @@ import { csatThankYou, parseCsatPostback, recordCsatResponse, resolveCsatRoundTi
 import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
 import { parseResponseText } from './response-parser';
-import { startCaseFlow, processCaseFlow, handleConfirmPostback, type CaseFlowState } from './case-flow';
-import { hasCaseDraft, isNewCaseRequest } from './case-draft';
+import {
+  startCaseFlow,
+  processCaseFlow,
+  handleConfirmPostback,
+  buildConfirmReply,
+  type CaseFlowState,
+} from './case-flow';
+import { draftKeptNotice, hasCaseDraft, isNewCaseRequest } from './case-draft';
 import { commandText } from './command-text';
 import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
@@ -21,7 +27,7 @@ import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { caseStatusFlex, contactFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
-import { normalizeTrackingCode } from '@/lib/case-tracking';
+import { looksLikeTrackingCode, normalizeTrackingCode } from '@/lib/case-tracking';
 import { COPY } from '@/lib/copy';
 import { LINE_BOT_NAME, formatBotName } from './organization';
 import { isGreeting } from './greeting';
@@ -698,9 +704,12 @@ export async function routeBotMessage(
         }
         const attachments = [...photos, { url: image.url, type: image.contentType, size: image.sizeBytes }];
         const next = state.step === 'confirm' ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"' : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
+        const updated = { ...state, attachments };
+        const attached: LineOutgoingMessage = { type: 'text', text: 'แนบรูปแล้ว ' + attachments.length + '/5 รูป ' + next };
         return {
-          state: { ...state, attachments },
-          replies: [{ type: 'text', text: 'แนบรูปแล้ว ' + attachments.length + '/5 รูป ' + next }],
+          state: updated,
+          // § รูปใหม่ทำให้ปุ่มบนการ์ดเดิมใช้ไม่ได้ (draftRef เปลี่ยน) — ต้องส่งการ์ดใหม่ให้กด
+          replies: state.step === 'confirm' ? [attached, buildConfirmReply(updated)] : [attached],
         };
       }
     }
@@ -718,6 +727,7 @@ export async function routeBotMessage(
   }
 
   const normalized = text.trim().toLowerCase();
+  const command = commandText(text);
 
   const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
   const botState = user?.botState as CaseFlowState | null;
@@ -736,13 +746,18 @@ export async function routeBotMessage(
   }
 
   if (normalized.startsWith('ติดตาม')) {
-    const code = commandText(text).replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*/i, '').trim().toUpperCase();
+    // § จุดท้ายข้อความมาได้ทั้งหลังเลข ("…789. คะ") และหลังคำลงท้าย ("…789 ครับ.")
+    const code = commandText(text.trim().replace(/\.+$/, ''))
+      .replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*:?/, '')
+      .replace(/\.+$/, '')
+      .trim()
+      .toUpperCase();
     if (!code) return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }], ...leaveCategoryMenu };
-    // § ระหว่างกรอก "ติดตาม…" ที่ไม่ตามด้วยเลขเรื่องเป็นคำตอบ — ปล่อยตกลงไปให้ case flow
-    if (!drafting || normalizeTrackingCode(code)) return { replies: await trackCase(db, code), ...leaveCategoryMenu };
+    // § ระหว่างกรอก "ติดตาม" ตามด้วยเลข แม้พิมพ์ผิดรูปแบบ เป็นคำสั่ง — ตามด้วยข้อความอื่นเป็นคำตอบ ปล่อยให้ case flow
+    if (!drafting || normalizeTrackingCode(code) || looksLikeTrackingCode(code)) return { replies: await trackCase(db, code), ...leaveCategoryMenu };
   }
 
-  if (normalized === 'ติดต่อกองช่าง') {
+  if (command === 'ติดต่อกองช่าง') {
     return { replies: [contactFlex()], ...leaveCategoryMenu };
   }
 
@@ -750,24 +765,26 @@ export async function routeBotMessage(
   // fallback "ไม่เข้าใจคำถาม" (audit พบ) จัดการตรงนี้เลยให้ตอบ FAQ ได้จริง
   // § match แบบ exact เท่านั้น — includes('faq') เดิมกว้างเกิน (audit: ข้อความ
   // อื่นที่มี substring โดน short-circuit ข้าม handoff/case-flow recovery)
-  if (normalized === COPY.FAQ_LABEL || normalized === 'faq') {
+  if (command === COPY.FAQ_LABEL || command === 'faq') {
     return { replies: [getFaqReply()] };
   }
 
-  if (botState?.step === 'recentPhotos' && ['ยกเลิก', 'cancel'].includes(normalized)) {
+  if (botState?.step === 'recentPhotos' && ['ยกเลิก', 'cancel'].includes(command)) {
     return { state: null, replies: [{ type: 'text', text: 'ยกเลิกการใช้รูปแล้วครับ' }] };
   }
-  const wantsStaff = botState?.step === 'category'
-    ? await isHandoffRequest(text, db, settingsScope)
-    : drafting && await isHandoffCommand(text, db, settingsScope);
+  const inFlow = botState && botState.step !== 'recentPhotos' && (botState.step !== 'choosePhotos' || recentForSender(botState));
+  // § เมนูหมวดจับ keyword แบบ includes ได้เพราะข้อความขั้นนี้ไม่ใช่เนื้อความของเรื่อง
+  const wantsStaff = inFlow && (await isHandoffCommand(text, db, settingsScope)
+    || (botState.step === 'category' && await isHandoffRequest(text, db, settingsScope)));
   if (wantsStaff) {
     const hours = await getChatSetting('business_hours', db, settingsScope);
-    if (!isWithinBusinessHours(hours, now)) {
-      return { ...leaveCategoryMenu, replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
-    }
-    return { ...leaveCategoryMenu, replies: await triggerHandoff(db, conversationId, afterCommit) };
+    const open = isWithinBusinessHours(hours, now);
+    const replies: LineOutgoingMessage[] = open
+      ? await triggerHandoff(db, conversationId, afterCommit)
+      : [{ type: 'text', text: outsideBusinessHoursText(hours) }];
+    return { ...leaveCategoryMenu, replies: drafting ? [...replies, draftKeptNotice(open)] : replies };
   }
-  if (botState && botState.step !== 'recentPhotos' && (botState.step !== 'choosePhotos' || recentForSender(botState))) {
+  if (inFlow) {
     const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);
     return { replies: result.replies, state: result.state };
   }
@@ -915,9 +932,8 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
 
   const lineUser = await findLineUserByRaw(db, event.source.userId);
   const botState = (lineUser?.botState as CaseFlowState | null) ?? null;
-  // § นอก confirm step (เช่น กดปุ่มซ้ำหลังส่งเรื่องแล้ว) คืน null → คง log-only ไม่ตอบซ้ำ
+  // § การ์ดเก่าก็ต้องได้คำตอบ — เงียบแล้วประชาชนไม่รู้ว่ากดติดหรือเรื่องถูกส่งไปแล้ว
   const result = await handleConfirmPostback(db, confirmData, botState, event.source.userId);
-  if (!result) return emptyTurn(conversationId);
 
   if (lineUser) {
     await updateBotState(db, lineUser.id, result.state);

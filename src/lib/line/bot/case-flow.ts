@@ -3,15 +3,18 @@ import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '@/lib/db';
 import { categories } from '@/lib/db/schema';
 import { createCaseInTx } from '@/lib/cases/intake';
+import { latestSubmittedTrackingCode } from '@/lib/cases/citizen-access';
 import type { LineOutgoingMessage } from '../types';
 import {
   caseConfirmFlex,
   faqMenuFlex,
-  type CaseConfirmPostbackData,
+  type CaseConfirmAction,
+  type CaseConfirmPostback,
   type ConfirmEditableField,
 } from '../messages/flex';
 import {
   askReplaceDraft,
+  draftRef,
   hasCaseDraft,
   isNewCaseCommand,
   REPLACE_DRAFT_COMMAND,
@@ -19,7 +22,7 @@ import {
 } from './case-draft';
 import { commandText } from './command-text';
 
-export type { CaseConfirmPostbackData, ConfirmEditableField };
+export type { CaseConfirmAction, ConfirmEditableField };
 
 export interface CaseFlowState {
   attachments?: { url: string; type: string; size: number }[];
@@ -90,7 +93,7 @@ function backToConfirm(state: CaseFlowState): { state: CaseFlowState; replies: L
   return { state: confirmed, replies: [buildConfirmReply(confirmed)] };
 }
 
-function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
+export function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
   return caseConfirmFlex(
     {
       categoryName: state.categoryName ?? '',
@@ -99,6 +102,7 @@ function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
       location: state.location ?? '',
     },
     (state.attachments?.length ? 'รูปแนบ ' + state.attachments.length + ' รูป' : 'ส่งรูปเพิ่มได้สูงสุด 5 รูปก่อนยืนยัน') + '\n' + BOT_CONSENT_NOTICE,
+    draftRef(state),
   );
 }
 
@@ -152,12 +156,12 @@ export async function processCaseFlow(
     case 'choosePhotos': {
       const age = eventAt - (state.choiceAt ?? -Infinity);
       const expired = !(age >= 0 && age <= 300_000);
-      if (!expired && text !== 'ใช้รูป' && text !== 'ไม่ใช้รูป') {
+      if (!expired && command !== 'ใช้รูป' && command !== 'ไม่ใช้รูป') {
         return { state, replies: [{ type: 'text', text: 'กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" หรือพิมพ์ "ยกเลิก"' }] };
       }
       const { state: next, reply } = await startCaseFlow(db);
       if (expired) return { state: next, replies: [{ type: 'text', text: 'หมดเวลาเลือกรูป กรุณาส่งรูปอีกครั้งก่อนยืนยัน' }, reply] };
-      const photos = text === 'ใช้รูป' ? (state.recent ?? []).map(item => item.photo) : [];
+      const photos = command === 'ใช้รูป' ? (state.recent ?? []).map(item => item.photo) : [];
       if (photos.length) next.attachments = photos;
       const message = photos.length === 5 ? 'แนบครบ 5 รูปแล้วครับ' : 'แนบ ' + photos.length + '/5 รูป ส่งรูปเพิ่มได้ก่อนยืนยัน';
       return { state: next, replies: [{ type: 'text', text: message }, reply] };
@@ -167,6 +171,16 @@ export async function processCaseFlow(
       if (!matched) {
         const missCount = (state.missCount ?? 0) + 1;
         if (missCount >= 3) {
+          // § มีข้อมูลที่กรอกไว้แล้ว (แนบรูปก่อนเลือกหมวด หรือกำลังแก้หมวด) ห้ามล้าง — เริ่มนับใหม่
+          if (hasCaseDraft(state)) {
+            return {
+              state: { ...state, missCount: 0 },
+              replies: [
+                { type: 'text', text: 'ขออภัยครับ ยังระบุหมวดหมู่ไม่ได้ ข้อมูลที่กรอกไว้ยังอยู่ครับ กรุณาเลือกจากรายการด้านล่าง หรือพิมพ์ "ติดต่อเจ้าหน้าที่" ได้ครับ' },
+                faqMenuFlex(await fetchActiveCategories(db)),
+              ],
+            };
+          }
           return {
             state: null,
             replies: [{ type: 'text', text: 'ขออภัยครับ ไม่สามารถระบุหมวดหมู่ได้ กรุณาพิมพ์ "แจ้งเรื่องใหม่" เพื่อเริ่มใหม่ หรือพิมพ์ "ติดต่อเจ้าหน้าที่" เพื่อพูดคุยกับเจ้าหน้าที่' }],
@@ -232,19 +246,45 @@ export async function processCaseFlow(
   }
 }
 
-/**
- * จัดการ postback จาก bubble ยืนยัน — engine เรียกหลัง parseConfirmPostback ผ่านแล้ว
- * state ไม่ใช่ confirm (เช่น กดปุ่มซ้ำหลังส่งเรื่องแล้ว) คืน null ให้ engine คงพฤติกรรมเดิม (log only)
- */
-export async function handleConfirmPostback(
+/** คำตอบเมื่อกดปุ่มของการ์ดที่ไม่ตรงกับฉบับร่างปัจจุบัน — ไม่แก้ state */
+async function staleCardReplies(
   db: DbOrTx,
-  data: CaseConfirmPostbackData,
   state: CaseFlowState | null,
   lineUserId: string,
-): Promise<{ state: CaseFlowState | null; replies: LineOutgoingMessage[] } | null> {
-  if (!state || state.step !== 'confirm') return null;
+): Promise<LineOutgoingMessage[]> {
+  // § ขั้นเลือกรูปเก็บรูปไว้ใน recent (ยังไม่มี categoryId/attachments) — ต้องถามให้เลือกต่อ ไม่ใช่แนะนำเริ่มใหม่จนรูปหาย
+  if (state?.step === 'choosePhotos') {
+    return [
+      { type: 'text', text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" หรือพิมพ์ "ยกเลิก" ครับ' },
+    ];
+  }
+  if (state && hasCaseDraft(state)) {
+    return [
+      { type: 'text', text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาทำต่อจากข้อความด้านล่างครับ' },
+      await currentQuestion(db, state),
+    ];
+  }
+  const code = await latestSubmittedTrackingCode(lineUserId, db);
+  const next = code
+    ? `เรื่องที่คุณแจ้งล่าสุดคือเลข ${code} พิมพ์ "ติดตาม ${code}" เพื่อตรวจสอบสถานะครับ`
+    : 'พิมพ์ "แจ้งเรื่องใหม่" เพื่อเริ่มแจ้งเรื่องได้ครับ';
+  return [{ type: 'text', text: `การ์ดนี้ใช้ไม่ได้แล้ว และไม่มีเรื่องที่รอส่งครับ\n\n${next}` }];
+}
 
-  switch (data) {
+/** จัดการ postback จาก bubble ยืนยัน — engine เรียกหลัง parseConfirmPostback ผ่านแล้ว */
+export async function handleConfirmPostback(
+  db: DbOrTx,
+  postback: CaseConfirmPostback,
+  state: CaseFlowState | null,
+  lineUserId: string,
+): Promise<{ state: CaseFlowState | null; replies: LineOutgoingMessage[] }> {
+  // § ปุ่มมีผลเมื่อข้อมูลบนการ์ดตรงกับฉบับร่างเท่านั้น — การ์ดออกเมื่อกรอกครบแล้ว ฉบับร่างที่
+  //   ยังไม่ครบจึงไม่มีทางตรง ส่วนระหว่างแก้ช่องที่ยังไม่ตอบ ข้อมูลเดิม ปุ่มจึงยังใช้ได้
+  if (!state || postback.ref !== draftRef(state)) {
+    return { state, replies: await staleCardReplies(db, state, lineUserId) };
+  }
+
+  switch (postback.action) {
     // § confirm:ok เดิน path เดียวกับพิมพ์ "ยืนยัน" — submit path เดียวกันผ่าน resolveCitizen
     case 'confirm:ok':
       return submitConfirm(db, state, lineUserId);
@@ -259,7 +299,7 @@ export async function handleConfirmPostback(
     case 'confirm:edit:location':
       return reopenField(db, state, 'location');
     default: {
-      const _exhaustive: never = data;
+      const _exhaustive: never = postback.action;
       return _exhaustive;
     }
   }

@@ -201,6 +201,15 @@ export async function findTrackableCaseStatus(
   return { trackingCode, status: row.status, title: row.title };
 }
 
+/** เรื่องที่ผูกกับบัญชี LINE นี้และยังแสดงได้ — ใช้กับ query ที่ innerJoin lineUsers */
+function visibleCasesOf(lineUserId: string) {
+  return and(
+    eq(lineUsers.lineUserIdHash, lookupHash(lineUserId)),
+    isNotNull(cases.trackingCode),
+    consentActiveFor(cases.submittedBy),
+  );
+}
+
 /**
  * "เรื่องของฉัน" ใน LIFF — เรื่องที่ผูกกับบัญชี LINE นี้ (line_users.linked_user_id = cases.submitted_by)
  * § ใช้กติกาความยินยอมเดียวกับ findTrackableCase — ถอนแล้วหายจากรายการด้วย
@@ -219,13 +228,7 @@ export async function listMyCases(lineUserId: string, db?: DbOrTx): Promise<MyCa
     })
     .from(cases)
     .innerJoin(lineUsers, eq(lineUsers.linkedUserId, cases.submittedBy))
-    .where(
-      and(
-        eq(lineUsers.lineUserIdHash, lookupHash(lineUserId)),
-        isNotNull(cases.trackingCode),
-        consentActiveFor(cases.submittedBy),
-      ),
-    )
+    .where(visibleCasesOf(lineUserId))
     .orderBy(desc(cases.updatedAt))
     .limit(MY_CASES_LIMIT);
 
@@ -235,4 +238,24 @@ export async function listMyCases(lineUserId: string, db?: DbOrTx): Promise<MyCa
       ? [{ trackingCode: r.trackingCode, status: r.status, title: r.title, updatedAt: r.updatedAt.toISOString() }]
       : [],
   );
+}
+
+/**
+ * เลขของเรื่องที่บัญชี LINE นี้แจ้งล่าสุด — บอทใช้ตอบเมื่อกดปุ่มการ์ดที่ส่งไปแล้ว
+ * § เรียงตามเวลาที่แจ้ง ห้ามใช้รายการแรกของ listMyCases ซึ่งเรียงตามเวลาอัปเดต:
+ * เจ้าหน้าที่แตะเรื่องเก่าแล้วประชาชนจะได้เลขผิดเรื่อง
+ */
+export async function latestSubmittedTrackingCode(lineUserId: string, db?: DbOrTx): Promise<string | null> {
+  const _db = db ?? (await getDb());
+
+  const row = await firstOrUndefined(
+    _db
+      .select({ trackingCode: cases.trackingCode })
+      .from(cases)
+      .innerJoin(lineUsers, eq(lineUsers.linkedUserId, cases.submittedBy))
+      .where(visibleCasesOf(lineUserId))
+      .orderBy(desc(cases.createdAt))
+      .limit(1),
+  );
+  return row?.trackingCode ?? null;
 }

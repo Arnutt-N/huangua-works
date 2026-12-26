@@ -47,6 +47,7 @@ vi.mock('./case-flow', () => ({
     replies: [{ type: 'text', text: 'ดำเนินการต่อ' }],
   })),
   handleConfirmPostback: vi.fn(async () => null),
+  buildConfirmReply: vi.fn(() => ({ type: 'text', text: 'การ์ดสรุป' })),
 }));
 
 vi.mock('../messages/flex', () => ({

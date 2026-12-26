@@ -52,7 +52,7 @@ vi.mock('../sse/broadcaster', () => ({
 vi.mock('./case-flow', () => ({
   startCaseFlow: vi.fn(),
   processCaseFlow: vi.fn(),
-  handleConfirmPostback: vi.fn(async () => null),
+  handleConfirmPostback: vi.fn(),
 }));
 
 vi.mock('@/lib/cases/citizen-access', () => ({
@@ -94,11 +94,11 @@ describe('handleEvent · postback confirm:* dispatch', () => {
     });
     const transport = createRecordingTransport();
 
-    await handleEvent(postbackEvent('confirm:ok'), transport);
+    await handleEvent(postbackEvent('confirm:ok:0123456789abcdef'), transport);
 
     expect(handleConfirmPostback).toHaveBeenCalledWith(
       mockDb,
-      'confirm:ok',
+      { action: 'confirm:ok', ref: '0123456789abcdef' },
       expect.objectContaining({ step: 'confirm' }),
       'U123',
     );
@@ -109,7 +109,7 @@ describe('handleEvent · postback confirm:* dispatch', () => {
     expect(replies[0]).toMatchObject({ replyToken: 'reply-token-pb' });
   });
 
-  it('confirm:edit:title → ส่งคำถามช่องนั้นกลับผ่าน transport', async () => {
+  it('confirm:edit:title จากการ์ดรุ่นเก่า (ไม่มี ref) → ถึง handler และส่งคำตอบกลับผ่าน transport', async () => {
     vi.mocked(handleConfirmPostback).mockResolvedValueOnce({
       state: { ...CONFIRM_STATE, step: 'title', editingField: 'title' },
       replies: [{ type: 'text', text: 'กรุณาพิมพ์หัวข้อเรื่อง' }],
@@ -120,7 +120,7 @@ describe('handleEvent · postback confirm:* dispatch', () => {
 
     expect(handleConfirmPostback).toHaveBeenCalledWith(
       mockDb,
-      'confirm:edit:title',
+      { action: 'confirm:edit:title', ref: null },
       expect.objectContaining({ step: 'confirm' }),
       'U123',
     );
@@ -162,12 +162,12 @@ describe('handleEvent · postback confirm:* dispatch', () => {
     expect(mockDb.insert).toHaveBeenCalledTimes(1);
   });
 
-  it('handler คืน null (พ้น confirm step แล้ว) → ไม่ตอบซ้ำ', async () => {
-    vi.mocked(handleConfirmPostback).mockResolvedValueOnce(null);
+  it('confirm:* ที่ ref ผิดรูปแบบ → log only', async () => {
     const transport = createRecordingTransport();
 
-    await handleEvent(postbackEvent('confirm:ok'), transport);
+    await handleEvent(postbackEvent('confirm:ok:not-a-ref'), transport);
 
+    expect(handleConfirmPostback).not.toHaveBeenCalled();
     expect(transport.calls.filter((c) => c.kind === 'reply')).toHaveLength(0);
     expect(mockDb.insert).toHaveBeenCalledTimes(1);
   });

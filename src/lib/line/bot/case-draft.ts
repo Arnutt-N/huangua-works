@@ -5,6 +5,7 @@
  * ห้ามกลับไปใช้ includes: "ยังไม่ยืนยัน" เคยกลายเป็นการส่งเรื่องพร้อมบันทึกความยินยอม และ
  * รายละเอียด "เคยแจ้งเรื่องนี้ไปแล้ว" เคยเริ่มเรื่องใหม่จนหมวด หัวข้อ และรูปหาย
  */
+import { createHash } from 'node:crypto';
 import { COPY } from '@/lib/copy';
 import type { LineOutgoingMessage } from '../types';
 import type { CaseFlowState } from './case-flow';
@@ -18,6 +19,21 @@ export const REPLACE_DRAFT_COMMAND = 'เริ่มเรื่องใหม
 /** มีข้อมูลที่ผู้ใช้ให้ไว้แล้วและจะหายถ้าเริ่มใหม่ — เลือกหมวดแล้ว หรือแนบรูปไว้ก่อนเลือกหมวด */
 export function hasCaseDraft(state: CaseFlowState | null): boolean {
   return Boolean(state?.categoryId || state?.attachments?.length);
+}
+
+/**
+ * § ลายนิ้วมือของข้อมูลที่จะถูกส่ง — ปุ่มบนการ์ดสรุปพกค่านี้ ปุ่มมีผลเมื่อตรงกับฉบับร่างปัจจุบันเท่านั้น
+ * ใช้ array ไม่ใช้ object เพราะ bot_state เป็น jsonb ซึ่งไม่รักษาลำดับ key
+ */
+export function draftRef(state: CaseFlowState): string {
+  const content = [
+    state.categoryId ?? null,
+    state.title ?? null,
+    state.description ?? null,
+    state.location ?? null,
+    state.attachments?.map((photo) => photo.url) ?? [],
+  ];
+  return createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16);
 }
 
 /** ใช้เมื่อยังไม่มีฉบับร่าง — จับหลวมได้เพราะไม่มีข้อมูลให้เสีย เพิ่มคำใหม่ต้องเพิ่มใน NEW_CASE_COMMANDS ด้วย */
@@ -42,5 +58,14 @@ export function askReplaceDraft(): LineOutgoingMessage {
     quickReply: { items: [RESUME_DRAFT_COMMAND, REPLACE_DRAFT_COMMAND].map((label) => ({
       type: 'action', action: { type: 'message', label, text: label },
     })) },
+  };
+}
+
+/** § ต่อท้ายคำตอบเมื่อขอเจ้าหน้าที่ระหว่างกรอก — ในเวลาทำการบอทจะเงียบจนเจ้าหน้าที่ดูแลเสร็จ */
+export function draftKeptNotice(waitingForStaff: boolean): LineOutgoingMessage {
+  const when = waitingForStaff ? 'เมื่อคุยกับเจ้าหน้าที่เสร็จแล้ว ' : '';
+  return {
+    type: 'text',
+    text: `เรื่องที่กรอกค้างไว้ยังอยู่ครับ ${when}พิมพ์ "${RESUME_DRAFT_COMMAND}" เพื่อกรอกต่อได้ครับ`,
   };
 }
