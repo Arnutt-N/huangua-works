@@ -22,7 +22,8 @@ const { settings } = vi.hoisted(() => ({
 
 vi.mock('../settings', () => ({ getChatSetting: vi.fn(async (key: string) => settings[key]) }));
 vi.mock('./intent-matcher', () => ({ matchIntent: vi.fn(async () => null) }));
-vi.mock('./faq-matcher', () => ({ matchFaq: vi.fn(async () => null) }));
+const mockMatchFaq = vi.hoisted(() => vi.fn(async () => null as unknown));
+vi.mock('./faq-matcher', () => ({ matchFaq: mockMatchFaq }));
 vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
 vi.mock('@/lib/notify', () => ({ notifyStaffHandoff: vi.fn(async () => undefined) }));
 vi.mock('@/lib/cases/citizen-access', () => ({
@@ -466,6 +467,8 @@ describe('ปุ่มติดต่อเจ้าหน้าที่ขอ�
   it('ผู้ดูแลตั้ง handoff_keywords เป็นคำอื่น การกดปุ่ม rich menu "ติดต่อเจ้าหน้าที่" ต้องส่งต่อเจ้าหน้าที่ทันที', async () => {
     const saved = settings.handoff_keywords;
     settings.handoff_keywords = ['คุยกับแอดมิน'];
+    // § จำลอง FAQ เริ่มต้นใน seed-faq.ts ที่มีคีย์เวิร์ด 'ติดต่อ' (จับด้วย includes) — ปุ่มระบบต้องชนะ FAQ
+    mockMatchFaq.mockImplementation(async (d, text: string) => text.includes('ติดต่อ') ? { answer: 'โทร 043-601-494' } : null);
     try {
       for (const label of ['ติดต่อเจ้าหน้าที่', 'แชทกับเจ้าหน้าที่', 'ติดต่อเจ้าหน้าที่ครับ']) {
         const result = await say(label, null);
@@ -476,6 +479,7 @@ describe('ปุ่มติดต่อเจ้าหน้าที่ขอ�
       }
     } finally {
       settings.handoff_keywords = saved;
+      mockMatchFaq.mockImplementation(async () => null);
     }
   });
 
