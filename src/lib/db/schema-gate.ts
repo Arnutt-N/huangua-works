@@ -64,6 +64,15 @@ export const EXPECTATIONS: Expectation[] = [
   { kind: 'column', table: 'chat_broadcast_batches', name: 'resolved_fingerprint', dataType: 'jsonb', notNull: false },
   // § migration 0051 — outbox worker อ่าน/เขียนคอลัมน์นี้; ขาด = cron queue-notify 500
   { kind: 'column', table: 'queue_bookings', name: 'line_notification_attempts', dataType: 'integer', notNull: true, defaultIncludes: '0' },
+  // § migration 0052 — outbox แจ้งเปลี่ยนสถานะทาง LINE; ขาดตาราง/คอลัมน์นี้จะเข้า fallback ไม่มี retry (#304)
+  { kind: 'column', table: 'case_status_notifications', name: 'case_id', dataType: 'text', notNull: true },
+  { kind: 'column', table: 'case_status_notifications', name: 'status', dataType: 'case_status', notNull: true },
+  { kind: 'column', table: 'case_status_notifications', name: 'delivery_status', dataType: 'text', notNull: true, defaultIncludes: 'pending' },
+  { kind: 'column', table: 'case_status_notifications', name: 'retry_key', dataType: 'text', notNull: true },
+  { kind: 'column', table: 'case_status_notifications', name: 'attempts', dataType: 'integer', notNull: true, defaultIncludes: '0' },
+  { kind: 'column', table: 'case_status_notifications', name: 'lease_owner', dataType: 'text', notNull: false },
+  { kind: 'column', table: 'case_status_notifications', name: 'claimed_until', dataType: 'timestamp without time zone', notNull: false },
+  { kind: 'column', table: 'case_status_notifications', name: 'next_attempt_at', dataType: 'timestamp without time zone', notNull: false },
   { kind: 'column', table: 'line_webhook_events', name: 'event_timestamp', dataType: 'bigint', notNull: true },
   {
     kind: 'check',

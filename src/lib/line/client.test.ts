@@ -70,6 +70,20 @@ describe('LINE client · retry key และ timeout เฉพาะ broadcast/m
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('pushMessage ไม่ใส่ retry key ถ้าไม่ส่ง และใส่ X-Line-Retry-Key เมื่อระบุ retryKey (#304)', async () => {
+    const fetchMock = mockFetch(() => lineResponse(200));
+    const { pushMessage } = await import('./client');
+    const key = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    await pushMessage('U1', [{ type: 'text', text: 'สถานะ' }]);
+    await pushMessage('U1', [{ type: 'text', text: 'สถานะ' }], 10000, key);
+
+    const h0 = (fetchMock.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>;
+    const h1 = (fetchMock.mock.calls[1]?.[1] as RequestInit).headers as Record<string, string>;
+    expect(h0['X-Line-Retry-Key']).toBeUndefined();
+    expect(h1['X-Line-Retry-Key']).toBe(key);
+  });
+
   it('replyMessage รับ timeoutMs กำหนดเองได้', async () => {
     const fetchMock = mockFetch(() => lineResponse(200));
     const { replyMessage } = await import('./client');
