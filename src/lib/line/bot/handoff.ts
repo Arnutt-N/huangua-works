@@ -6,11 +6,22 @@ import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { changeMode } from '../conversation';
 import { runNow, type AfterCommit } from '../webhook-events';
 import { notifyStaffHandoff } from '@/lib/notify';
+import { commandText } from './command-text';
 
 export async function isHandoffRequest(text: string, context?: DbOrTx, scope?: ChatSettingsScope): Promise<boolean> {
   const keywords = await getChatSetting('handoff_keywords', context, scope);
   const normalized = text.toLowerCase().trim();
   return keywords.some((kw) => normalized.includes(kw.toLowerCase()));
+}
+
+/**
+ * § ใช้ระหว่างกรอกเรื่องแทน isHandoffRequest — keyword มีคำว่า "เจ้าหน้าที่" ถ้าจับด้วย includes
+ * รายละเอียดอย่าง "ยังไม่มีเจ้าหน้าที่เข้ามาดำเนินการ" จะกลายเป็นการขอคุยกับเจ้าหน้าที่
+ */
+export async function isHandoffCommand(text: string, context?: DbOrTx, scope?: ChatSettingsScope): Promise<boolean> {
+  const keywords = await getChatSetting('handoff_keywords', context, scope);
+  const command = commandText(text);
+  return keywords.some((kw) => commandText(kw) === command);
 }
 
 export async function triggerHandoff(

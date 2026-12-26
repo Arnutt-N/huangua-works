@@ -13,12 +13,15 @@ import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
 import { parseResponseText } from './response-parser';
 import { startCaseFlow, processCaseFlow, handleConfirmPostback, type CaseFlowState } from './case-flow';
-import { isHandoffRequest, triggerHandoff } from './handoff';
+import { hasCaseDraft, isNewCaseRequest } from './case-draft';
+import { commandText } from './command-text';
+import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { caseStatusFlex, contactFlex, parseConfirmPostback } from '../messages/flex';
 import { getFaqReply } from '../messages/rich-menu';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
+import { normalizeTrackingCode } from '@/lib/case-tracking';
 import { COPY } from '@/lib/copy';
 import { LINE_BOT_NAME, formatBotName } from './organization';
 import { isGreeting } from './greeting';
@@ -718,11 +721,11 @@ export async function routeBotMessage(
 
   const [user] = await db.select().from(lineUsers).where(eq(lineUsers.id, lineUserPk)).limit(1);
   const botState = user?.botState as CaseFlowState | null;
-  if (
-    normalized.includes('แจ้งเรื่อง') ||
-    normalized.includes('ร้องเรียน') ||
-    normalized === 'แจ้ง'
-  ) {
+  // § มีฉบับร่าง = ข้อความเป็นคำตอบของคำถามปัจจุบัน คำสั่งทั่วไปต้องตรงเต็มคำเท่านั้น และห้าม
+  //   ล้างฉบับร่างจากตรงนี้ — "แจ้งเรื่องใหม่" ระหว่างกรอกให้ processCaseFlow ถามก่อนแทนที่
+  const drafting = hasCaseDraft(botState);
+  const leaveCategoryMenu = botState?.step === 'category' && !drafting ? { state: null as CaseFlowState | null } : {};
+  if (!drafting && isNewCaseRequest(text)) {
     const recent = botState?.step === 'recentPhotos' ? recentAtEvent(botState) : [];
     if (recent.length) return {
       state: { ...botState, step: 'choosePhotos', recent, choiceAt: event.timestamp },
@@ -733,15 +736,14 @@ export async function routeBotMessage(
   }
 
   if (normalized.startsWith('ติดตาม')) {
-    const code = text.trim().replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*/i, '').trim().toUpperCase();
-    const clearCategory = botState?.step === 'category' ? { state: null as CaseFlowState | null } : {};
-    if (code) return { replies: await trackCase(db, code), ...clearCategory };
-    return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }], ...clearCategory };
+    const code = commandText(text).replace(/^ติดตาม(?:งาน|เรื่อง|สถานะ)?\s*/i, '').trim().toUpperCase();
+    if (!code) return { replies: [{ type: 'text', text: 'กรุณาระบุเลขติดตาม เช่น "ติดตาม HG123456789"' }], ...leaveCategoryMenu };
+    // § ระหว่างกรอก "ติดตาม…" ที่ไม่ตามด้วยเลขเรื่องเป็นคำตอบ — ปล่อยตกลงไปให้ case flow
+    if (!drafting || normalizeTrackingCode(code)) return { replies: await trackCase(db, code), ...leaveCategoryMenu };
   }
 
   if (normalized === 'ติดต่อกองช่าง') {
-    const clearCategory = botState?.step === 'category' ? { state: null as CaseFlowState | null } : {};
-    return { replies: [contactFlex()], ...clearCategory };
+    return { replies: [contactFlex()], ...leaveCategoryMenu };
   }
 
   // § ปุ่ม rich menu "คำถามที่พบบ่อย" ส่งข้อความนี้ — เดิมไม่มี handler ตก
@@ -755,12 +757,15 @@ export async function routeBotMessage(
   if (botState?.step === 'recentPhotos' && ['ยกเลิก', 'cancel'].includes(normalized)) {
     return { state: null, replies: [{ type: 'text', text: 'ยกเลิกการใช้รูปแล้วครับ' }] };
   }
-  if (botState?.step === 'category' && (await isHandoffRequest(text, db, settingsScope))) {
+  const wantsStaff = botState?.step === 'category'
+    ? await isHandoffRequest(text, db, settingsScope)
+    : drafting && await isHandoffCommand(text, db, settingsScope);
+  if (wantsStaff) {
     const hours = await getChatSetting('business_hours', db, settingsScope);
     if (!isWithinBusinessHours(hours, now)) {
-      return { state: null, replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
+      return { ...leaveCategoryMenu, replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
     }
-    return { state: null, replies: await triggerHandoff(db, conversationId, afterCommit) };
+    return { ...leaveCategoryMenu, replies: await triggerHandoff(db, conversationId, afterCommit) };
   }
   if (botState && botState.step !== 'recentPhotos' && (botState.step !== 'choosePhotos' || recentForSender(botState))) {
     const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);

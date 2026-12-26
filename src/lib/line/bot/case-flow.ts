@@ -10,6 +10,14 @@ import {
   type CaseConfirmPostbackData,
   type ConfirmEditableField,
 } from '../messages/flex';
+import {
+  askReplaceDraft,
+  hasCaseDraft,
+  isNewCaseCommand,
+  REPLACE_DRAFT_COMMAND,
+  RESUME_DRAFT_COMMAND,
+} from './case-draft';
+import { commandText } from './command-text';
 
 export type { CaseConfirmPostbackData, ConfirmEditableField };
 
@@ -94,6 +102,27 @@ function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
   );
 }
 
+/** คำถามของขั้นปัจจุบัน — ใช้ทั้งตอนทำเรื่องเดิมต่อและตอนย้อนแก้จาก bubble ยืนยัน */
+async function currentQuestion(db: DbOrTx, state: CaseFlowState): Promise<LineOutgoingMessage> {
+  switch (state.step) {
+    case 'title':
+      return { type: 'text', text: titlePrompt(state.categoryName) };
+    case 'description':
+      return { type: 'text', text: DESCRIPTION_PROMPT };
+    case 'location':
+      return { type: 'text', text: LOCATION_PROMPT };
+    case 'confirm':
+      return buildConfirmReply(state);
+    default:
+      return faqMenuFlex(await fetchActiveCategories(db));
+  }
+}
+
+async function reopenField(db: DbOrTx, state: CaseFlowState, field: ConfirmEditableField) {
+  const next: CaseFlowState = { ...state, step: field, editingField: field };
+  return { state: next, replies: [await currentQuestion(db, next)] };
+}
+
 export async function processCaseFlow(
   db: DbOrTx,
   input: string,
@@ -102,9 +131,19 @@ export async function processCaseFlow(
   eventAt = Date.now(),
 ): Promise<{ state: CaseFlowState | null; replies: LineOutgoingMessage[] }> {
   const text = input.trim();
+  const command = commandText(input);
 
-  if (text === 'ยกเลิก' || text.toLowerCase() === 'cancel') {
+  if (command === 'ยกเลิก' || command === 'cancel') {
     return { state: null, replies: [{ type: 'text', text: CANCELLED_TEXT }] };
+  }
+
+  if (hasCaseDraft(state)) {
+    if (isNewCaseCommand(input)) return { state, replies: [askReplaceDraft()] };
+    if (command === RESUME_DRAFT_COMMAND) return { state, replies: [await currentQuestion(db, state)] };
+    if (command === REPLACE_DRAFT_COMMAND) {
+      const { state: fresh, reply } = await startCaseFlow(db);
+      return { state: fresh, replies: [reply] };
+    }
   }
 
   switch (state.step) {
@@ -177,13 +216,18 @@ export async function processCaseFlow(
     }
 
     case 'confirm': {
-      if (text.includes('ยกเลิก') || text.toLowerCase() === 'cancel') {
-        return { state: null, replies: [{ type: 'text', text: CANCELLED_TEXT }] };
-      }
-      if (text.includes('ยืนยัน') || text.toLowerCase() === 'confirm' || text === 'ใช่' || text === 'ok') {
+      // § ต้องตรงคำสั่งเต็มคำ เพราะการยืนยันบันทึกความยินยอมทันที — BOT_CONSENT_NOTICE
+      //   บอกประชาชนไว้แค่ "ยืนยัน" จึงไม่รับ "ใช่"/"ok" แทน
+      if (command === 'ยืนยัน' || command === 'confirm') {
         return submitConfirm(db, state, lineUserId);
       }
-      return { state, replies: [{ type: 'text', text: 'กรุณาพิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก" เพื่อเริ่มใหม่' }] };
+      return {
+        state,
+        replies: [
+          { type: 'text', text: 'ยังไม่ได้ส่งเรื่องครับ กรุณาตรวจสอบสรุปด้านล่าง แล้วกดปุ่มหรือพิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก" เพื่อเริ่มใหม่' },
+          buildConfirmReply(state),
+        ],
+      };
     }
   }
 }
@@ -207,25 +251,13 @@ export async function handleConfirmPostback(
     case 'confirm:cancel':
       return { state: null, replies: [{ type: 'text', text: CANCELLED_TEXT }] };
     case 'confirm:edit:category':
-      return {
-        state: { ...state, step: 'category', editingField: 'category' },
-        replies: [faqMenuFlex(await fetchActiveCategories(db))],
-      };
+      return reopenField(db, state, 'category');
     case 'confirm:edit:title':
-      return {
-        state: { ...state, step: 'title', editingField: 'title' },
-        replies: [{ type: 'text', text: titlePrompt(state.categoryName) }],
-      };
+      return reopenField(db, state, 'title');
     case 'confirm:edit:description':
-      return {
-        state: { ...state, step: 'description', editingField: 'description' },
-        replies: [{ type: 'text', text: DESCRIPTION_PROMPT }],
-      };
+      return reopenField(db, state, 'description');
     case 'confirm:edit:location':
-      return {
-        state: { ...state, step: 'location', editingField: 'location' },
-        replies: [{ type: 'text', text: LOCATION_PROMPT }],
-      };
+      return reopenField(db, state, 'location');
     default: {
       const _exhaustive: never = data;
       return _exhaustive;

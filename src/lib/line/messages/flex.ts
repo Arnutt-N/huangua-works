@@ -507,6 +507,26 @@ const CONFIRM_FIELD_ROWS: ReadonlyArray<{ field: ConfirmEditableField; label: st
 ];
 
 /**
+ * § LINE จำกัด altText ที่ 1500 UTF-16 code units เกินแล้วปฏิเสธทั้งคำขอ (400) ข้อความอื่นใน
+ * reply เดียวกันหายไปด้วย — ตัดเฉพาะคำตอบของผู้ใช้ (รวมไม่เกิน 1000) ข้อความยินยอมต้องอยู่ครบ
+ * body ของ bubble ยังแสดงคำตอบเต็ม
+ */
+const ALT_TEXT_FIELD_MAX: Record<keyof CaseConfirmSummary, number> = {
+  categoryName: 100,
+  title: 200,
+  description: 500,
+  location: 200,
+};
+
+function clipForAltText(summary: CaseConfirmSummary, key: keyof CaseConfirmSummary): string {
+  const value = summary[key];
+  const max = ALT_TEXT_FIELD_MAX[key];
+  if (value.length <= max) return value;
+  // ตัดครึ่งตัวแรกของ surrogate pair ที่ค้างท้าย ไม่ให้อีโมจิขาดครึ่ง
+  return `${value.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
+/**
  * bubble สรุปก่อนส่งเรื่อง — 4 แถวช่อง + ปุ่มแก้ไขรายช่อง (postback) + ยืนยัน/ยกเลิก
  *
  * § consentNotice ต้องเป็น BOT_CONSENT_NOTICE จาก case-flow (ส่งเข้ามาเป็น param
@@ -515,7 +535,7 @@ const CONFIRM_FIELD_ROWS: ReadonlyArray<{ field: ConfirmEditableField; label: st
  */
 export function caseConfirmFlex(summary: CaseConfirmSummary, consentNotice: string): LineOutgoingMessage {
   const altText =
-    `สรุปเรื่องที่แจ้ง:\n\nหมวดหมู่: ${summary.categoryName}\nหัวข้อ: ${summary.title}\nรายละเอียด: ${summary.description}\nสถานที่: ${summary.location}\n\n${consentNotice}\n\nกดปุ่ม "ยืนยัน" เพื่อส่งเรื่อง หรือพิมพ์ "ยืนยัน" / "ยกเลิก" ได้เช่นกัน`;
+    `สรุปเรื่องที่แจ้ง:\n\nหมวดหมู่: ${clipForAltText(summary, 'categoryName')}\nหัวข้อ: ${clipForAltText(summary, 'title')}\nรายละเอียด: ${clipForAltText(summary, 'description')}\nสถานที่: ${clipForAltText(summary, 'location')}\n\n${consentNotice}\n\nกดปุ่ม "ยืนยัน" เพื่อส่งเรื่อง หรือพิมพ์ "ยืนยัน" / "ยกเลิก" ได้เช่นกัน`;
 
   return {
     type: 'flex',

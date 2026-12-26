@@ -254,9 +254,38 @@ describe('case-flow · processCaseFlow · confirm step', () => {
     expect(mockDb.insert).toHaveBeenCalled();
   });
 
-  it('confirms on "ok"', async () => {
-    const result = await flow('ok', confirmState);
+  // § PDPA: createCase บันทึก consent ทันทีที่ยืนยัน — ประโยคที่แค่ "มีคำว่ายืนยัน"
+  // ต้องไม่ถือเป็นความยินยอม และข้อความขอความยินยอมบอกไว้แค่ "ยืนยัน" จึงไม่รับ ใช่/ok
+  it.each([
+    'ยังไม่ยืนยัน',
+    'ขออ่านก่อนยืนยัน',
+    'ไม่ยกเลิก',
+    'ไม่ยืนยัน ขอยกเลิก',
+    'ยืนยันหรือยกเลิกดี',
+    'ยืนยันได้ไหม?',
+    'ใช่',
+    'ok',
+  ])('§ "%s" ไม่ใช่คำสั่ง → ไม่สร้างเรื่อง ฉบับร่างครบ และส่งสรุปพร้อมปุ่มอีกครั้ง', async (text) => {
+    mockDb.insert.mockClear();
+    const result = await flow(text, confirmState);
+    expect(result.state).toEqual(confirmState);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    const summary = JSON.stringify(result.replies);
+    expect(summary).toContain('confirm:ok');
+    expect(summary).toContain(confirmState.title);
+  });
+
+  it.each(['ยืนยันครับ', 'ยืนยันค่ะ', ' ยืนยัน '])('"%s" ยังเป็นคำยืนยัน', async (text) => {
+    const result = await flow(text, confirmState);
     expect(result.state).toBeNull();
+    expect(firstReplyText(result)).toContain('เลขติดตาม');
+  });
+
+  it.each(['ยกเลิกครับ', 'ยกเลิกค่ะ'])('"%s" ยังเป็นคำยกเลิก', async (text) => {
+    mockDb.insert.mockClear();
+    const result = await flow(text, confirmState);
+    expect(result.state).toBeNull();
+    expect(mockDb.insert).not.toHaveBeenCalled();
   });
 });
 

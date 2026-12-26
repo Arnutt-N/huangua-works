@@ -1,0 +1,46 @@
+/**
+ * § ตัวแยก "คำสั่ง" ออกจาก "คำตอบ" ระหว่างแจ้งเรื่องผ่านแชท
+ *
+ * ขณะมีฉบับร่าง ข้อความที่พิมพ์เข้ามาเป็นคำตอบของคำถามปัจจุบันเสมอ เว้นแต่ตรงคำสั่งเต็มคำ
+ * ห้ามกลับไปใช้ includes: "ยังไม่ยืนยัน" เคยกลายเป็นการส่งเรื่องพร้อมบันทึกความยินยอม และ
+ * รายละเอียด "เคยแจ้งเรื่องนี้ไปแล้ว" เคยเริ่มเรื่องใหม่จนหมวด หัวข้อ และรูปหาย
+ */
+import { COPY } from '@/lib/copy';
+import type { LineOutgoingMessage } from '../types';
+import type { CaseFlowState } from './case-flow';
+import { commandText } from './command-text';
+
+const NEW_CASE_COMMANDS: ReadonlySet<string> = new Set([COPY.INTAKE_LABEL, 'แจ้งเรื่อง', 'ร้องเรียน', 'แจ้ง']);
+
+export const RESUME_DRAFT_COMMAND = 'ทำเรื่องเดิมต่อ';
+export const REPLACE_DRAFT_COMMAND = 'เริ่มเรื่องใหม่';
+
+/** มีข้อมูลที่ผู้ใช้ให้ไว้แล้วและจะหายถ้าเริ่มใหม่ — เลือกหมวดแล้ว หรือแนบรูปไว้ก่อนเลือกหมวด */
+export function hasCaseDraft(state: CaseFlowState | null): boolean {
+  return Boolean(state?.categoryId || state?.attachments?.length);
+}
+
+/** ใช้เมื่อยังไม่มีฉบับร่าง — จับหลวมได้เพราะไม่มีข้อมูลให้เสีย เพิ่มคำใหม่ต้องเพิ่มใน NEW_CASE_COMMANDS ด้วย */
+export function isNewCaseRequest(input: string): boolean {
+  const normalized = input.trim().toLowerCase();
+  return normalized.includes('แจ้งเรื่อง') || normalized.includes('ร้องเรียน') || normalized === 'แจ้ง';
+}
+
+/** ใช้เมื่อมีฉบับร่าง — ต้องตรงเต็มคำ */
+export function isNewCaseCommand(input: string): boolean {
+  return NEW_CASE_COMMANDS.has(commandText(input));
+}
+
+/**
+ * § ถามโดยไม่เก็บสถานะ "กำลังรอคำตอบ" — ปุ่มส่งคำสั่งสงวนกลับมาเอง ถ้าผู้ใช้ไม่กดแต่พิมพ์
+ * คำตอบต่อเลย ข้อความนั้นจะเป็นคำตอบของคำถามเดิมตามปกติ จึงไม่มีสถานะค้างให้ต้องล้าง
+ */
+export function askReplaceDraft(): LineOutgoingMessage {
+  return {
+    type: 'text',
+    text: `มีเรื่องที่กรอกค้างอยู่ครับ หากเริ่มเรื่องใหม่ คำตอบและรูปที่แนบไว้จะหายไป\n\nพิมพ์ "${RESUME_DRAFT_COMMAND}" หรือ "${REPLACE_DRAFT_COMMAND}"`,
+    quickReply: { items: [RESUME_DRAFT_COMMAND, REPLACE_DRAFT_COMMAND].map((label) => ({
+      type: 'action', action: { type: 'message', label, text: label },
+    })) },
+  };
+}
