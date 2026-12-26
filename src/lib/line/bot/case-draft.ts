@@ -76,3 +76,12 @@ export function draftKeptNotice(waitingForStaff: boolean): LineOutgoingMessage {
     text: `เรื่องที่กรอกค้างไว้ยังอยู่ครับ ${when}พิมพ์ "${RESUME_DRAFT_COMMAND}" เพื่อกรอกต่อได้ครับ`,
   };
 }
+
+/** § ต่อท้ายคำตอบเมื่อขอเจ้าหน้าที่ขณะเลือกรูป (choosePhotos) — บอกผู้ใช้ว่ารูปยังรอเลือกอยู่และเลือกต่อได้อย่างไร */
+export function photoKeptNotice(waitingForStaff: boolean): LineOutgoingMessage {
+  const when = waitingForStaff ? 'เมื่อคุยกับเจ้าหน้าที่เสร็จแล้ว ' : '';
+  return {
+    type: 'text',
+    text: `รูปที่รอเลือกยังอยู่ครับ ${when}พิมพ์ "ใช้รูป" หรือ "ไม่ใช้รูป" เพื่อทำต่อได้ครับ`,
+  };
+}

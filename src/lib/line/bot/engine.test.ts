@@ -48,6 +48,7 @@ vi.mock('./case-flow', () => ({
   })),
   handleConfirmPostback: vi.fn(async () => null),
   buildConfirmReply: vi.fn(() => ({ type: 'text', text: 'การ์ดสรุป' })),
+  photoChoice: vi.fn((count: number) => ({ type: 'text', text: 'ใช้รูป ' + count + ' รูป' })),
 }));
 
 vi.mock('../messages/flex', () => ({

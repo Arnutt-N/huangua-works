@@ -103,7 +103,6 @@ async function fetchActiveCategories(db: DbOrTx): Promise<Array<{ label: string;
 const DESCRIPTION_PROMPT = 'กรุณาอธิบายรายละเอียดเพิ่มเติม เช่น ปัญหาเป็นอย่างไร เกิดขึ้นเมื่อไหร่';
 export const PHONE_PROMPT = 'กรุณาระบุเบอร์โทรติดต่อ (ตัวเลข 9–10 หลัก เช่น 0812345678) หรือพิมพ์ "ข้าม" หากไม่ต้องการระบุครับ';
 const PHONE_SKIP_WORDS: ReadonlySet<string> = new Set(['ข้าม', 'ไม่ระบุ', 'ไม่มี', 'skip']);
-const LOCATION_PROMPT = 'กรุณาระบุสถานที่ของเรื่องที่แจ้ง เช่น "หน้าวัดหัวงัว หมู่ 3" หรือส่ง location จาก LINE ได้ครับ';
 export const PHOTOS_PROMPT = 'แนบรูปประกอบเรื่องไหมครับ? (ไม่จำเป็น สูงสุด 5 รูป)\nส่งรูปเข้ามาได้เลย แล้วพิมพ์ "เสร็จแล้ว ดูสรุป" เมื่อส่งครบ หรือกด "ไม่แนบรูป" เพื่อข้ามครับ';
 export const PHOTOS_DONE_WORDS: ReadonlySet<string> = new Set(['เสร็จแล้ว', 'เสร็จแล้วดูสรุป', 'เสร็จแล้ว ดูสรุป', 'ดูสรุป', 'ไม่แนบรูป', 'ข้ามรูป']);
 const CANCELLED_TEXT = 'ยกเลิกแล้วครับ พิมพ์ "แจ้งเรื่องใหม่" เพื่อเริ่มใหม่ได้ตลอด';
@@ -116,6 +115,17 @@ function titlePrompt(categoryName: string | undefined): string {
 function backToConfirm(state: CaseFlowState): { state: CaseFlowState; replies: LineOutgoingMessage[] } {
   const confirmed: CaseFlowState = { ...state, step: 'confirm', editingField: null };
   return { state: confirmed, replies: [buildConfirmReply(confirmed)] };
+}
+
+/** ข้อความเลือกใช้รูปที่เพ่งส่งมาก่อนแจ้งเรื่อง — ใช้ร่วมทั้ง engine และ processCaseFlow */
+export function photoChoice(count: number): LineOutgoingMessage {
+  return {
+    type: 'text',
+    text: 'ใช้รูปที่เพิ่งส่งทั้ง ' + count + ' รูปในเรื่องนี้ไหมครับ? เลือกภายใน 5 นาที',
+    quickReply: { items: ['ใช้รูป', 'ไม่ใช้รูป'].map(label => ({
+      type: 'action', action: { type: 'message', label, text: label },
+    })) },
+  };
 }
 
 export function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
@@ -171,6 +181,8 @@ async function currentQuestion(db: DbOrTx, state: CaseFlowState): Promise<LineOu
       return locationMenuMessage();
     case 'photos':
       return photosPromptMessage(state);
+    case 'choosePhotos':
+      return photoChoice(state.recent?.length ?? 0);
     case 'confirm':
       return buildConfirmReply(state);
     default:
@@ -210,6 +222,17 @@ export async function processCaseFlow(
     case 'recentPhotos':
       return { state: null, replies: [] };
     case 'choosePhotos': {
+      // § #295: พิมพ์ "แจ้งเรื่องใหม่" ซ้ำขณะเลือกรูป ต้องถามก่อน รูปใน recent ยังไม่หาย
+      if (isNewCaseCommand(input)) {
+        return { state, replies: [askReplaceDraft()] };
+      }
+      if (command === RESUME_DRAFT_COMMAND) {
+        return { state, replies: [photoChoice(state.recent?.length ?? 0)] };
+      }
+      if (command === REPLACE_DRAFT_COMMAND) {
+        const { state: fresh, reply } = await startCaseFlow(db);
+        return { state: fresh, replies: [reply] };
+      }
       const age = eventAt - (state.choiceAt ?? -Infinity);
       const expired = !(age >= 0 && age <= 300_000);
       if (!expired && command !== 'ใช้รูป' && command !== 'ไม่ใช้รูป') {
@@ -364,9 +387,11 @@ async function staleCardReplies(
 ): Promise<LineOutgoingMessage[]> {
   // § ขั้นเลือกรูปเก็บรูปไว้ใน recent (ยังไม่มี categoryId/attachments) — ต้องถามให้เลือกต่อ ไม่ใช่แนะนำเริ่มใหม่จนรูปหาย
   if (state?.step === 'choosePhotos') {
-    return [
-      { type: 'text', text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" หรือพิมพ์ "ยกเลิก" ครับ' },
-    ];
+    return [{
+      type: 'text',
+      text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" ครับ',
+      quickReply: photoChoice(state.recent?.length ?? 0).quickReply,
+    }];
   }
   // § ยังมีโฟลวฉบับร่างเปิดอยู่ (ไม่ใช่ null/recentPhotos/choosePhotos) ต้องแสดงขั้นปัจจุบันเสมอ
   // ห้ามตอบ "ไม่มีเรื่องที่รอส่ง" เพราะประชาชนจะเข้าใจผิดว่าคำตอบที่กรอกไว้หายแล้ว
