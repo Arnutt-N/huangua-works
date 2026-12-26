@@ -29,7 +29,7 @@ vi.mock('../settings', () => ({
   }),
 }));
 
-import { isHandoffRequest, triggerHandoff } from './handoff';
+import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
 import { broadcast } from '../sse/broadcaster';
 import { notifyStaffHandoff } from '@/lib/notify';
 
@@ -92,6 +92,17 @@ describe('isHandoffRequest', () => {
     it('ignores partial match "เจ้า" without "หน้าที่"', async () => {
       expect(await isHandoffRequest('เจ้าบ้าน')).toBe(false);
     });
+  });
+});
+
+describe('isHandoffCommand — ระหว่างกรอกเรื่อง', () => {
+  // § keyword ที่ mock ไว้ไม่มี "แชทกับเจ้าหน้าที่" — เป็นข้อความจากปุ่มของระบบ ต้องใช้ได้เสมอ
+  it.each(['แชทกับเจ้าหน้าที่', 'แชทกับเจ้าหน้าที่คะ', 'ติดต่อเจ้าหน้าที่คับ'])('"%s" เป็นคำสั่ง', async (text) => {
+    expect(await isHandoffCommand(text)).toBe(true);
+  });
+
+  it('ประโยคที่แค่มีคำว่าเจ้าหน้าที่ไม่ใช่คำสั่ง', async () => {
+    expect(await isHandoffCommand('ยังไม่มีเจ้าหน้าที่เข้ามาดำเนินการ')).toBe(false);
   });
 });
 

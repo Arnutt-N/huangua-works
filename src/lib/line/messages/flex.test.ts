@@ -292,24 +292,35 @@ describe('handoffNotifyFlex', () => {
 });
 
 describe('parseConfirmPostback', () => {
-  it('accepts all 6 protocol members', () => {
-    const datas = [
-      'confirm:ok',
-      'confirm:cancel',
-      'confirm:edit:category',
-      'confirm:edit:title',
-      'confirm:edit:description',
-      'confirm:edit:location',
-    ];
-    for (const data of datas) {
-      expect(parseConfirmPostback(data)).toBe(data);
-    }
+  const ACTIONS = [
+    'confirm:ok',
+    'confirm:cancel',
+    'confirm:edit:category',
+    'confirm:edit:title',
+    'confirm:edit:description',
+    'confirm:edit:location',
+  ];
+
+  it.each(ACTIONS)('%s พร้อม ref', (action) => {
+    expect(parseConfirmPostback(`${action}:0123456789abcdef`)).toEqual({ action, ref: '0123456789abcdef' });
   });
 
-  it('rejects non-confirm postbacks with null', () => {
-    expect(parseConfirmPostback('faq:select:1')).toBeNull();
-    expect(parseConfirmPostback('confirm:delete')).toBeNull();
-    expect(parseConfirmPostback('')).toBeNull();
+  it.each(ACTIONS)('%s จากการ์ดรุ่นเก่า → ref เป็น null', (action) => {
+    expect(parseConfirmPostback(action)).toEqual({ action, ref: null });
+  });
+
+  it.each([
+    'faq:select:1',
+    'confirm:delete',
+    'confirm:delete:0123456789abcdef',
+    'confirm:ok:',
+    'confirm:ok:0123456789abcde',
+    'confirm:ok:0123456789abcdef0',
+    'confirm:ok:0123456789abcdeg',
+    'confirm:ok:0123456789abcdef:x',
+    '',
+  ])('"%s" → null', (data) => {
+    expect(parseConfirmPostback(data)).toBeNull();
   });
 });
 
@@ -322,6 +333,7 @@ describe('caseConfirmFlex', () => {
   };
   // § ข้อความยินยอมสมมติของเทสต์ — wiring กับ BOT_CONSENT_NOTICE จริงตรวจที่ case-flow.test.ts
   const consent = 'การกดยืนยันถือว่ายินยอมให้เก็บข้อมูล ติดต่อ 043-601-494';
+  const ref = '0123456789abcdef';
 
   function bodyContents(msg: LineOutgoingMessage) {
     return (asFlex(msg).contents.body as { contents: Array<Record<string, unknown>> }).contents;
@@ -349,7 +361,7 @@ describe('caseConfirmFlex', () => {
   }
 
   it('returns a bubble flex message with royal blue header and no eyebrow', () => {
-    const msg = asFlex(caseConfirmFlex(summary, consent));
+    const msg = asFlex(caseConfirmFlex(summary, consent, ref));
     expect(msg.contents.type).toBe('bubble');
     expect(msg.contents).toHaveProperty('header');
     const header = msg.contents.header as Record<string, unknown>;
@@ -360,13 +372,13 @@ describe('caseConfirmFlex', () => {
   });
 
   it('has one edit button per field with short non-truncating label "แก้ไข"', () => {
-    const actions = postbackActions(caseConfirmFlex(summary, consent));
+    const actions = postbackActions(caseConfirmFlex(summary, consent, ref));
     const edits = actions.filter((a) => typeof a.data === 'string' && a.data.startsWith('confirm:edit:'));
     expect(edits.map((a) => a.data).sort()).toEqual([
-      'confirm:edit:category',
-      'confirm:edit:description',
-      'confirm:edit:location',
-      'confirm:edit:title',
+      `confirm:edit:category:${ref}`,
+      `confirm:edit:description:${ref}`,
+      `confirm:edit:location:${ref}`,
+      `confirm:edit:title:${ref}`,
     ]);
     for (const edit of edits) {
       expect(edit.label).toBe('แก้ไข');
@@ -374,21 +386,21 @@ describe('caseConfirmFlex', () => {
   });
 
   it('footer has confirm (confirm:ok) and cancel (confirm:cancel) buttons', () => {
-    const buttons = footerContents(caseConfirmFlex(summary, consent));
+    const buttons = footerContents(caseConfirmFlex(summary, consent, ref));
     expect(buttons).toHaveLength(2);
     const datas = buttons.map((b) => (b.action as Record<string, unknown>).data);
-    expect(datas).toEqual(['confirm:ok', 'confirm:cancel']);
+    expect(datas).toEqual([`confirm:ok:${ref}`, `confirm:cancel:${ref}`]);
   });
 
   it('body shows all 4 field values', () => {
-    const flat = JSON.stringify(bodyContents(caseConfirmFlex(summary, consent)));
+    const flat = JSON.stringify(bodyContents(caseConfirmFlex(summary, consent, ref)));
     for (const value of Object.values(summary)) {
       expect(flat).toContain(value);
     }
   });
 
   it('altText carries the full summary including the consent wording', () => {
-    const msg = asFlex(caseConfirmFlex(summary, consent));
+    const msg = asFlex(caseConfirmFlex(summary, consent, ref));
     expect(msg.altText).toContain('สรุปเรื่องที่แจ้ง');
     for (const value of Object.values(summary)) {
       expect(msg.altText).toContain(value);
@@ -400,7 +412,7 @@ describe('caseConfirmFlex', () => {
   it('altText stays within the LINE limit for long answers, keeping the consent wording and the full body', () => {
     const long = { categoryName: 'ห'.repeat(5000), title: 'ก'.repeat(5000), description: 'ข'.repeat(5000), location: 'ค'.repeat(5000) };
     const realConsent = `รูปแนบ 5 รูป\n${BOT_CONSENT_NOTICE}`;
-    const msg = asFlex(caseConfirmFlex(long, realConsent));
+    const msg = asFlex(caseConfirmFlex(long, realConsent, ref));
     expect(msg.altText.length).toBeLessThanOrEqual(1500);
     expect(msg.altText).toContain(realConsent);
     expect(msg.altText).toContain('พิมพ์ "ยืนยัน" / "ยกเลิก"');
@@ -409,7 +421,7 @@ describe('caseConfirmFlex', () => {
 
   it('altText never cuts an emoji in half', () => {
     for (const pad of ['', 'ก']) {
-      const msg = asFlex(caseConfirmFlex({ ...summary, description: pad + '😀'.repeat(2000) }, consent));
+      const msg = asFlex(caseConfirmFlex({ ...summary, description: pad + '😀'.repeat(2000) }, consent, ref));
       expect(msg.altText.isWellFormed()).toBe(true);
     }
   });

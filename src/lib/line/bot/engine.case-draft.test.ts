@@ -8,7 +8,7 @@
  * คือฉบับร่างรอดข้ามรอยต่อ engine → case-flow
  */
 import { getTableName } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseFlowState } from './case-flow';
 
 const { settings } = vi.hoisted(() => ({
@@ -28,9 +28,14 @@ vi.mock('@/lib/notify', () => ({ notifyStaffHandoff: vi.fn(async () => undefined
 vi.mock('@/lib/cases/citizen-access', () => ({
   findTrackableCase: vi.fn(async () => null),
   findTrackableCaseStatus: vi.fn(async () => null),
+  latestSubmittedTrackingCode: vi.fn(async () => null),
 }));
 
 import { routeBotMessage } from './engine';
+import { handleConfirmPostback } from './case-flow';
+import { contactFlex, parseConfirmPostback } from '../messages/flex';
+import { RICH_MENU_BODY } from '../messages/rich-menu';
+import type { LineOutgoingMessage } from '../types';
 import { broadcast } from '../sse/broadcaster';
 import { findTrackableCaseStatus } from '@/lib/cases/citizen-access';
 
@@ -92,6 +97,8 @@ describe('ระหว่างกรอก — ข้อความทั่�
     'เคยแจ้งเรื่องนี้ไปแล้วเมื่อเดือนก่อน แต่ยังไม่มีเจ้าหน้าที่เข้ามาดำเนินการ',
     'ต้องการร้องเรียนเรื่องเสียงดัง',
     'ติดตามเรื่องนี้มาหลายเดือนแล้วยังไม่คืบหน้า',
+    'ติดตามเรื่องนี้มา 2 ปีแล้ว',
+    'ติดตาม 2 ปีแล้วยังเงียบ',
   ])('§ รายละเอียด "%s" ถูกเก็บครบ หมวด หัวข้อ และรูปไม่หาย', async (text) => {
     const result = await say(text, DRAFTS.description);
     expect(result.state).toEqual({ ...DRAFTS.description, step: 'location', description: text });
@@ -114,7 +121,7 @@ describe('พิมพ์ "แจ้งเรื่องใหม่" ขณะ
   const steps = Object.keys(DRAFTS) as Array<keyof typeof DRAFTS>;
 
   it.each(steps)('ขั้น %s: ถามก่อน ฉบับร่างยังครบ', async (step) => {
-    for (const text of ['แจ้งเรื่องใหม่', 'แจ้งเรื่อง', 'ร้องเรียน', 'แจ้ง', 'แจ้งเรื่องใหม่ครับ']) {
+    for (const text of ['แจ้งเรื่องใหม่', 'แจ้งเรื่อง', 'ร้องเรียน', 'แจ้ง', 'แจ้งเรื่องใหม่ครับ', 'แจ้งเรื่องใหม่คะ']) {
       const result = await say(text, DRAFTS[step]);
       expect(stateAfter(result, DRAFTS[step])).toEqual(DRAFTS[step]);
       const choices = result.replies[0]?.quickReply?.items.map((item) => item.action.type === 'message' && item.action.text);
@@ -167,21 +174,33 @@ describe('คำสั่งเต็มคำยังใช้ได้ระ�
     try {
       const result = await say('ติดต่อเจ้าหน้าที่', DRAFTS.description);
       expect(broadcast).not.toHaveBeenCalled();
-      expect(result.replies).toHaveLength(1);
+      expect(result.replies).toHaveLength(2);
       expect(stateAfter(result, DRAFTS.description)).toEqual(DRAFTS.description);
     } finally {
       settings.business_hours = { start: '00:00', end: '24:00', days: [0, 1, 2, 3, 4, 5, 6] };
     }
   });
 
-  it.each(['ติดตาม HG 1234 5678 9', 'ติดตาม HG123456789 ครับ'])('"%s" → ค้นเรื่องด้วยเลขที่พิมพ์', async (text) => {
+  it.each([
+    'ติดตาม HG 1234 5678 9',
+    'ติดตาม HG123456789 ครับ',
+    'ติดตาม HG123456789 คับ',
+    'ติดตาม: HG123456789',
+    'ติดตามเรื่อง :HG123456789',
+    'ติดตาม HG123456789.',
+    'ติดตาม HG123456789 ครับ.',
+    'ติดตาม HG123456789. คะ',
+  ])('"%s" → ค้นเรื่องด้วยเลขที่พิมพ์', async (text) => {
     const result = await say(text, DRAFTS.description);
     const searched = vi.mocked(findTrackableCaseStatus).mock.calls.map(([code]) => code.replace(/\s/g, ''));
     expect(searched).toEqual(['HG123456789']);
     expect(stateAfter(result, DRAFTS.description)).toEqual(DRAFTS.description);
   });
 
-  it.each(['ติดตามเรื่อง', 'ติดตามงาน', 'ติดตามงานค่ะ', 'ติดต่อกองช่าง', 'คำถามที่พบบ่อย'])('คำสั่งเมนู "%s" ตอบได้', async (text) => {
+  it.each([
+    'ติดตามเรื่อง', 'ติดตามงาน', 'ติดตามงานค่ะ', 'ติดตามงานคะ', 'ติดต่อกองช่าง', 'ติดต่อกองช่างคะ',
+    'คำถามที่พบบ่อย', 'คำถามที่พบบ่อยคับ',
+  ])('คำสั่งเมนู "%s" ตอบได้', async (text) => {
     for (const before of [DRAFTS.description, { step: 'category', attachments: [PHOTO] } as CaseFlowState]) {
       const result = await say(text, before);
       expect(result.replies).toHaveLength(1);
@@ -189,7 +208,167 @@ describe('คำสั่งเต็มคำยังใช้ได้ระ�
     }
   });
 
-  it.each(['ยกเลิก', 'ยกเลิกครับ', 'cancel'])('"%s" → ยกเลิกฉบับร่าง', async (text) => {
+  it.each(['ยกเลิก', 'ยกเลิกครับ', 'ยกเลิกคับ', 'ยกเลิกคะ', 'cancel'])('"%s" → ยกเลิกฉบับร่าง', async (text) => {
     expect((await say(text, DRAFTS.description)).state).toBeNull();
+  });
+});
+
+describe('เลขติดตามที่พิมพ์มา', () => {
+  it.each(['ติดตาม: HG123456789', 'ติดตาม HG123456789.'])('ไม่มีฉบับร่าง "%s" → ค้นด้วยเลขที่ถูกต้อง', async (text) => {
+    await say(text, null);
+    const searched = vi.mocked(findTrackableCaseStatus).mock.calls.map(([code]) => code);
+    expect(searched).toEqual(['HG123456789']);
+  });
+
+  it.each(['ติดตาม HG12345', 'ติดตาม 1234567890', 'ติดตาม: hg-1234-5678', 'ติดตาม HG12345678O ครับ', 'ติดตาม HN 12'])(
+    '§ ระหว่างกรอก "%s" (เลขพิมพ์ผิด) → ตอบว่าไม่พบเรื่อง ฉบับร่างอยู่ที่เดิม',
+    async (text) => {
+      for (const before of [DRAFTS.description, DRAFTS.confirm]) {
+        const result = await say(text, before);
+        expect(stateAfter(result, before)).toEqual(before);
+        expect(result.replies).toHaveLength(1);
+        expect(result.replies[0]).toMatchObject({ type: 'text', text: expect.stringContaining('ไม่พบเรื่องเลข') });
+      }
+    },
+  );
+});
+
+/** ข้อความที่ปุ่มติดต่อเจ้าหน้าที่ส่งจริง — อ่านจากตัวสร้าง ถ้าเปลี่ยนชื่อปุ่มเทสต์นี้ต้องแดง */
+function staffButtonTexts(): string[] {
+  const menu = RICH_MENU_BODY.areas.find((area) => area.bounds.x === 0 && area.bounds.y > 0)!.action;
+  const contact = contactFlex();
+  if (contact.type !== 'flex') throw new Error('contactFlex ต้องเป็น flex');
+  const footer = contact.contents.footer as { contents: Array<{ action: { type: string; text?: string } }> };
+  const chat = footer.contents.find((button) => button.action.type === 'message')!.action;
+  if (menu.type !== 'message' || !chat.text) throw new Error('ปุ่มติดต่อเจ้าหน้าที่ต้องส่งข้อความ');
+  return [menu.text, chat.text];
+}
+
+const FLOW_STATES: Array<[string, CaseFlowState, CaseFlowState | null]> = [
+  // [ชื่อ, state ก่อน, state ที่ต้องเหลือ]
+  ['เมนูหมวดที่ยังไม่มีข้อมูล', { step: 'category' }, null],
+  ...([
+    ['หมวดที่แนบรูปไว้แล้ว', { step: 'category', attachments: [PHOTO] }],
+    ['แก้หมวด', { ...DRAFTS.confirm, step: 'category', editingField: 'category' }],
+    ['หัวข้อ', DRAFTS.title],
+    ['รายละเอียด', DRAFTS.description],
+    ['สถานที่', DRAFTS.location],
+    ['ยืนยัน', DRAFTS.confirm],
+    ['เลือกรูป', {
+      step: 'choosePhotos', owner: 'user-pk', conversationId: 'conv-1', choiceAt: 1, recent: [{ at: 1, photo: PHOTO }],
+    }],
+  ] as Array<[string, CaseFlowState]>).map(([name, state]): [string, CaseFlowState, CaseFlowState] => [name, state, state]),
+];
+
+describe('ปุ่มติดต่อเจ้าหน้าที่ใช้ได้ทุกขั้น แม้ผู้ดูแลเปลี่ยน handoff_keywords', () => {
+  const keywords = settings.handoff_keywords;
+  beforeEach(() => {
+    settings.handoff_keywords = ['คุยกับคน'];
+  });
+  afterEach(() => {
+    settings.handoff_keywords = keywords;
+  });
+
+  it.each(FLOW_STATES)('ขั้น%s', async (_name, before, after) => {
+    for (const button of staffButtonTexts()) {
+      for (const text of [button, `${button}คะ`]) {
+        vi.mocked(broadcast).mockClear();
+        const result = await say(text, before);
+        expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ payload: { mode: 'waiting_handoff' } }));
+        expect(result.replies[0]).toMatchObject({ altText: 'กำลังเชื่อมต่อเจ้าหน้าที่' });
+        expect(stateAfter(result, before)).toEqual(after);
+      }
+    }
+  });
+
+  it('ประโยคที่แค่เอ่ยถึงเจ้าหน้าที่ยังเป็นคำตอบ', async () => {
+    const text = 'ติดต่อเจ้าหน้าที่ไปแล้วแต่ยังไม่มาดู';
+    const result = await say(text, DRAFTS.description);
+    expect(result.state).toMatchObject({ step: 'location', description: text });
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+});
+
+describe('ขอเจ้าหน้าที่ระหว่างกรอก → บอกว่าเรื่องที่กรอกยังอยู่', () => {
+  const hours = settings.business_hours;
+  afterEach(() => {
+    settings.business_hours = hours;
+  });
+  const closed = () => {
+    settings.business_hours = { start: '00:00', end: '24:00', days: [] };
+  };
+  const texts = (replies: LineOutgoingMessage[]) => replies.map((r) => (r.type === 'text' ? r.text : ''));
+
+  it('ในเวลาทำการ: ให้พิมพ์ "ทำเรื่องเดิมต่อ" หลังคุยกับเจ้าหน้าที่เสร็จ', async () => {
+    const result = await say('ติดต่อเจ้าหน้าที่', DRAFTS.description);
+    expect(result.replies).toHaveLength(3);
+    expect(texts(result.replies)[2]).toContain('"ทำเรื่องเดิมต่อ"');
+    expect(texts(result.replies)[2]).toContain('เสร็จ');
+  });
+
+  it('นอกเวลาทำการ: พิมพ์ "ทำเรื่องเดิมต่อ" ได้ทันที', async () => {
+    closed();
+    const result = await say('ติดต่อเจ้าหน้าที่', DRAFTS.description);
+    expect(result.replies).toHaveLength(2);
+    expect(texts(result.replies)[1]).toContain('"ทำเรื่องเดิมต่อ"');
+    expect(texts(result.replies)[1]).not.toContain('เสร็จ');
+  });
+
+  it.each([null, { step: 'category' } as CaseFlowState])('ไม่มีฉบับร่าง (%o) → ไม่มีข้อความเพิ่ม', async (before) => {
+    const open = await say('ติดต่อเจ้าหน้าที่', before);
+    expect(open.replies).toHaveLength(2);
+    closed();
+    const shut = await say('ติดต่อเจ้าหน้าที่', before);
+    expect(shut.replies).toHaveLength(1);
+    expect(JSON.stringify([open.replies, shut.replies])).not.toContain('ทำเรื่องเดิมต่อ');
+  });
+});
+
+describe('เพิ่มรูประหว่างกรอก', () => {
+  const ADDED = 'https://example.org/b.jpg';
+
+  function sendPhoto(botState: CaseFlowState) {
+    const event = {
+      type: 'message',
+      replyToken: 'reply-token',
+      timestamp: Date.now(),
+      mode: 'active',
+      webhookEventId: 'evt-img',
+      source: { type: 'user', userId: 'U123' },
+      message: { type: 'image', id: 'msg-img' },
+    } as never;
+    return routeBotMessage(dbWith(botState), event, null, 'user-pk', 'conv-1', new Date(), undefined, undefined, {
+      kind: 'stored', url: ADDED, contentType: 'image/jpeg', sizeBytes: 10,
+    });
+  }
+
+  function buttonsOf(message: LineOutgoingMessage | undefined): string[] {
+    return [...JSON.stringify(message).matchAll(/"data":"([^"]+)"/g)].map((m) => m[1]!);
+  }
+
+  const press = (data: string, state: CaseFlowState) =>
+    handleConfirmPostback(dbWith(state), parseConfirmPostback(data)!, state, 'U123');
+
+  it('§ ขั้นยืนยัน: ได้การ์ดใหม่ ปุ่มการ์ดเดิมไม่มีผล', async () => {
+    const oldButtons = buttonsOf((await say('ทำเรื่องเดิมต่อ', DRAFTS.confirm)).replies[0]);
+    const result = await sendPhoto(DRAFTS.confirm);
+    const after = result.state!;
+
+    expect(after.attachments).toHaveLength(2);
+    expect(result.replies).toHaveLength(2);
+    expect(result.replies[0]).toMatchObject({ type: 'text', text: expect.stringContaining('2/5') });
+    const newButtons = buttonsOf(result.replies[1]);
+    expect(newButtons).toHaveLength(oldButtons.length);
+
+    expect(oldButtons.length).toBeGreaterThan(0);
+    for (const data of oldButtons) expect((await press(data, after)).state).toEqual(after);
+    const cancel = newButtons.find((data) => data.startsWith('confirm:cancel'))!;
+    expect((await press(cancel, after)).state).toBeNull();
+  });
+
+  it.each(['title', 'description', 'location'] as const)('ขั้น %s: ตอบข้อความเดียวเหมือนเดิม', async (step) => {
+    const result = await sendPhoto(DRAFTS[step]);
+    expect(result.replies).toHaveLength(1);
+    expect(result.state?.attachments).toHaveLength(2);
   });
 });

@@ -4,7 +4,7 @@ import { closeDb, getDb } from '@/lib/db';
 import { auditLogs, caseUpdates, cases, categories, consentRecords, lineUsers, users } from '@/lib/db/schema';
 import { generateId } from '@/lib/id';
 import { lookupHash, pseudonymizeLineId } from '@/lib/line/identity';
-import { findTrackableCase, findTrackableCaseStatus, listMyCases } from './index';
+import { findTrackableCase, findTrackableCaseStatus, latestSubmittedTrackingCode, listMyCases } from './index';
 
 /**
  * findTrackableCase / listMyCases — กติกาการมองเห็นเรื่องของประชาชนชุดเดียวทุกช่องทาง
@@ -29,6 +29,7 @@ async function seedCase(values: {
   submittedBy: string;
   trackingCode: string | null;
   title: string;
+  createdAt?: Date;
   updatedAt: Date;
 }): Promise<string> {
   const db = await getDb();
@@ -43,6 +44,7 @@ async function seedCase(values: {
     categoryId,
     submittedBy: values.submittedBy,
     trackingCode: values.trackingCode,
+    createdAt: values.createdAt,
     updatedAt: values.updatedAt,
   });
   caseIds.push(id);
@@ -72,8 +74,9 @@ beforeAll(async () => {
     grantedAt: new Date(),
   });
 
-  caseAId = await seedCase({ submittedBy: ownerId, trackingCode: CODE_A, title: 'ถนนพังหน้าวัด (ทดสอบ)', updatedAt: new Date('2026-01-01T00:00:00.000Z') });
-  await seedCase({ submittedBy: ownerId, trackingCode: CODE_B, title: 'ไฟดับซอย 3 (ทดสอบ)', updatedAt: new Date('2026-02-01T00:00:00.000Z') });
+  caseAId = await seedCase({ submittedBy: ownerId, trackingCode: CODE_A, title: 'ถนนพังหน้าวัด (ทดสอบ)', createdAt: new Date('2025-12-31T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z') });
+  // § แจ้งก่อนเรื่อง A แต่เจ้าหน้าที่อัปเดตทีหลัง — แยก "แจ้งล่าสุด" ออกจาก "อัปเดตล่าสุด"
+  await seedCase({ submittedBy: ownerId, trackingCode: CODE_B, title: 'ไฟดับซอย 3 (ทดสอบ)', createdAt: new Date('2025-12-01T00:00:00.000Z'), updatedAt: new Date('2026-02-01T00:00:00.000Z') });
   await seedCase({ submittedBy: ownerId, trackingCode: null, title: 'เรื่องเก่าไม่มีเลขติดตาม', updatedAt: new Date('2026-03-01T00:00:00.000Z') });
   await seedCase({ submittedBy: noConsentOwnerId, trackingCode: CODE_NO_CONSENT, title: 'เรื่องที่ไม่มีบันทึกความยินยอม', updatedAt: new Date() });
 
@@ -197,6 +200,16 @@ describe('listMyCases', () => {
   });
 });
 
+describe('latestSubmittedTrackingCode', () => {
+  test('§ เลขของเรื่องที่แจ้งล่าสุด แม้เรื่องเก่ากว่าเพิ่งถูกอัปเดต', async () => {
+    expect(await latestSubmittedTrackingCode(LINE_OWNER)).toBe(CODE_A);
+  });
+
+  test('LINE user ที่ไม่ได้ผูกกับใคร → null', async () => {
+    expect(await latestSubmittedTrackingCode(`U-it-ca-nobody-${RUN}`)).toBeNull();
+  });
+});
+
 describe('§ ถอนความยินยอมแล้ว — ซ่อนทุกช่องทาง', () => {
   test('record ล่าสุดเป็นการถอน → เว็บ/บอทไม่พบ และเรื่องของฉันว่าง', async () => {
     const db = await getDb();
@@ -213,6 +226,7 @@ describe('§ ถอนความยินยอมแล้ว — ซ่อ�
     expect(await findTrackableCase(CODE_A, { channel: 'line_bot' })).toBeNull();
     expect(await findTrackableCaseStatus(CODE_A, { channel: 'line_bot' })).toBeNull();
     expect(await listMyCases(LINE_OWNER)).toEqual([]);
+    expect(await latestSubmittedTrackingCode(LINE_OWNER)).toBeNull();
   });
 
   test('timestamp เท่ากัน → id DESC เป็นตัวตัดสิน (UUID v7); grant ระดับ user ทำให้เรื่องเก่ากลับมา', async () => {
