@@ -299,6 +299,8 @@ describe('parseConfirmPostback', () => {
     'confirm:edit:title',
     'confirm:edit:description',
     'confirm:edit:location',
+    'confirm:edit:phone',
+    'confirm:edit:photos',
   ];
 
   it.each(ACTIONS)('%s พร้อม ref', (action) => {
@@ -329,6 +331,8 @@ describe('caseConfirmFlex', () => {
     categoryName: 'ถนน-ทางเท้า',
     title: 'ถนนพังหน้าบ้าน',
     description: 'มีหลุมบ่อใหญ่กลางถนน',
+    phone: '0812345678',
+    photoLabel: 'ไม่แนบรูป',
     location: 'หน้าวัดหัวงัว หมู่ 3',
   };
   // § ข้อความยินยอมสมมติของเทสต์ — wiring กับ BOT_CONSENT_NOTICE จริงตรวจที่ case-flow.test.ts
@@ -378,6 +382,8 @@ describe('caseConfirmFlex', () => {
       `confirm:edit:category:${ref}`,
       `confirm:edit:description:${ref}`,
       `confirm:edit:location:${ref}`,
+      `confirm:edit:phone:${ref}`,
+      `confirm:edit:photos:${ref}`,
       `confirm:edit:title:${ref}`,
     ]);
     for (const edit of edits) {
@@ -410,7 +416,7 @@ describe('caseConfirmFlex', () => {
 
   // § LINE ปฏิเสธทั้งคำขอ (400) ถ้า altText เกิน 1500 UTF-16 code units — ประชาชนจะไม่ได้รับอะไรเลย
   it('altText stays within the LINE limit for long answers, keeping the consent wording and the full body', () => {
-    const long = { categoryName: 'ห'.repeat(5000), title: 'ก'.repeat(5000), description: 'ข'.repeat(5000), location: 'ค'.repeat(5000) };
+    const long = { categoryName: 'ห'.repeat(5000), title: 'ก'.repeat(5000), description: 'ข'.repeat(5000), phone: '0812345678', location: 'ค'.repeat(5000), photoLabel: 'แนบแล้ว 3 รูป' };
     const realConsent = `รูปแนบ 5 รูป\n${BOT_CONSENT_NOTICE}`;
     const msg = asFlex(caseConfirmFlex(long, realConsent, ref));
     expect(msg.altText.length).toBeLessThanOrEqual(1500);
@@ -419,10 +425,22 @@ describe('caseConfirmFlex', () => {
     expect(JSON.stringify(bodyContents(msg))).toContain(long.description);
   });
 
+  it('แสดงจำนวนรูปและเบอร์โทรใน altText และแถวสรุป', () => {
+    const msg = asFlex(caseConfirmFlex({ ...summary, photoLabel: 'แนบแล้ว 3 รูป' }, consent, ref));
+    expect(msg.altText).toContain('รูปแนบ: แนบแล้ว 3 รูป');
+    expect(msg.altText).toContain('เบอร์โทรติดต่อ: 0812345678');
+    expect(JSON.stringify(bodyContents(msg))).toContain('แนบแล้ว 3 รูป');
+  });
+
   it('altText never cuts an emoji in half', () => {
     for (const pad of ['', 'ก']) {
       const msg = asFlex(caseConfirmFlex({ ...summary, description: pad + '😀'.repeat(2000) }, consent, ref));
       expect(msg.altText.isWellFormed()).toBe(true);
     }
+  });
+
+  it('ปุ่มยืนยันส่งเรื่องใช้สีเดียวกับส่วนหัวการ์ด', () => {
+    const primary = footerContents(caseConfirmFlex(summary, consent, ref)).find((node) => node.style === 'primary');
+    expect(primary).toMatchObject({ type: 'button', color: FLEX_THEME.headerBg });
   });
 });

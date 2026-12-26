@@ -25,6 +25,8 @@ export type CitizenIdentity =
       lineUserId: string;
       /** ใช้ตั้ง users.full_name ตอนสร้างแถวใหม่เท่านั้น */
       fullName?: string;
+      /** เบอร์โทรติดต่อ (ไม่บังคับ) — อัปเดต users.phone_number เมื่อระบุมา ข้ามแล้วคงของเดิม */
+      phoneNumber?: string;
       /** โปรไฟล์ LINE ล่าสุด (จาก ID token) — เขียนทับ line_users เมื่อส่งมา */
       profile?: { displayName?: string; pictureUrl?: string };
       source: 'line_intake' | 'liff_session';
@@ -158,6 +160,14 @@ async function resolveLineCitizen(db: DbOrTx, identity: LineIdentity): Promise<s
         fullName: identity.fullName || 'ผู้ใช้ LINE',
         metadata: JSON.stringify({ source: identity.source }),
       }));
+  }
+
+  // § ผู้ใช้ข้ามเบอร์ (phoneNumber ว่าง/undefined) ต้องไม่ล้างเบอร์เดิมที่เคยกรอกไว้
+  if (identity.phoneNumber) {
+    await db
+      .update(users)
+      .set({ phoneNumber: identity.phoneNumber, updatedAt: new Date() })
+      .where(eq(users.id, userId));
   }
 
   await linkLineRow(db, identity, lineRow, userId);

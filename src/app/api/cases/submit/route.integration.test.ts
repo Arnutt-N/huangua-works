@@ -252,25 +252,24 @@ describe('POST /api/cases/submit', () => {
 
   // ─── PDPA enforcement tests ────────────────────────────────────────────
 
-  test('rejects submission without consent with 400', async () => {
+  test('accepts submission without consent field (ฐานกฎหมายบริการสาธารณะ ไม่ขอความยินยอม)', async () => {
     const res = await POST(
       buildRequest(
         {
           cid: NO_CONSENT_CID,
-          fullName: 'ทดสอบไม่ยินยอม',
+          fullName: 'ทดสอบไม่ขอความยินยอม',
           categoryId,
-          title: `ทดสอบ reject ไม่ยินยอม ${Date.now()}`,
-          description: 'รายละเอียดทดสอบ',
+          title: `ทดสอบส่งโดยไม่ติ๊กยินยอม ${Date.now()}`,
+          description: 'รายละเอียดทดสอบ ไม่มีคำว่ายินยอม',
           location: 'ทดสอบ',
-          consent: false,
         },
         testIp(8)
       )
     );
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(201);
     const body = await res.json();
-    expect(body.error).toContain('ยินยอม');
+    createdCaseIds.push(body.caseId);
   });
 
   test('records a consent record after successful submission', async () => {

@@ -59,7 +59,7 @@ export default function TermsPage() {
                 <li>• {COPY.INTAKE_LABEL}/ร้องเรียกเกี่ยวกับบริการสาธารณูปโภค</li>
                 <li>• ติดตามสถานะเรื่องที่แจ้งผ่าน{COPY.TRACKING_CODE}</li>
                 <li>• ใช้บริการผ่านแอป LINE (LIFF) ด้วยบัญชี LINE ของท่าน — การใช้ผ่าน LINE อยู่ภายใต้ข้อกำหนดของ LINE Corporation ประกอบด้วย</li>
-                <li>• ถอนความยินยอมในการเก็บข้อมูลได้</li>
+                <li>• ขอระงับการแสดงผลข้อมูลผ่านระบบติดตามเรื่องได้</li>
               </ul>
               <p className="mt-3">ผู้ใช้ตกลงที่จะ:</p>
               <ul className="mt-3 space-y-2">

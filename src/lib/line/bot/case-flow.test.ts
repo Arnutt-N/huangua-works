@@ -1,6 +1,7 @@
 import { getTableName } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseFlowState } from './case-flow';
+import { hasCaseDraft } from './case-draft';
 
 // --- Mock @/lib/db so startCaseFlow / createCase don't hit real Postgres ---
 const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
@@ -193,15 +194,16 @@ describe('case-flow · processCaseFlow · description step', () => {
     expect(result.state?.step).toBe('description');
   });
 
-  it('accepts valid description → advances to location', async () => {
+  it('accepts valid description → advances to phone', async () => {
     const result = await flow('มีหลุมบ่อใหญ่กลางถนน', state('description', { title: 'ถนนพัง' }));
-    expect(result.state?.step).toBe('location');
+    expect(result.state?.step).toBe('phone');
     expect(result.state?.description).toBe('มีหลุมบ่อใหญ่กลางถนน');
+    expect(result.replies[0]).toMatchObject({ type: 'text', text: expect.stringContaining('เบอร์โทร') });
   });
 });
 
 describe('case-flow · processCaseFlow · location step', () => {
-  it('stores location and advances to confirm with a Flex summary bubble', async () => {
+  it('stores location and advances to photos question before confirm', async () => {
     const s = state('location', {
       categoryId: 'cat-road',
       categoryName: 'ถนน-ทางเท้า',
@@ -209,31 +211,50 @@ describe('case-flow · processCaseFlow · location step', () => {
       description: 'มีหลุมบ่อใหญ่',
     });
     const result = await flow('หน้าวัดหัวงัว หมู่ 3', s);
-    expect(result.state?.step).toBe('confirm');
+    expect(result.state?.step).toBe('photos');
     expect(result.state?.location).toBe('หน้าวัดหัวงัว หมู่ 3');
-    expect(result.replies[0]?.type).toBe('flex');
-    const alt = firstReplyAltText(result);
-    expect(alt).toContain('สรุปเรื่องที่แจ้ง');
-    expect(alt).toContain('ถนน-ทางเท้า');
-    expect(alt).toContain('ถนนพัง');
-    expect(alt).toContain('หน้าวัดหัวงัว');
+    expect(result.replies[0]).toMatchObject({ type: 'text', text: expect.stringContaining('แนบรูปประกอบ') });
   });
 
-  it('§ สรุปก่อนยืนยันต้องแจ้งว่าการยืนยัน = ให้ความยินยอม (createCase บันทึก line_bot_submit)', async () => {
-    const s = state('location', {
+  it('ขั้น photos กด "ไม่แนบรูป" หรือ "เสร็จแล้ว ดูสรุป" → ไปการ์ดสรุป', async () => {
+    const s = state('photos', { categoryId: 'cat-road', categoryName: 'ถนน-ทางเท้า', title: 'ถนนพัง', description: 'มีหลุมบ่อใหญ่', location: 'หน้าวัด ม.3' });
+    const skip = await flow('ไม่แนบรูป', s);
+    expect(skip.state?.step).toBe('confirm');
+    expect(skip.state?.attachments).toBeUndefined();
+    expect(firstReplyAltText(skip)).toContain('รูปแนบ: ไม่แนบรูป');
+
+    const done = await flow('เสร็จแล้ว ดูสรุป', s);
+    expect(done.state?.step).toBe('confirm');
+  });
+
+  it('§ สรุปก่อนยืนยันต้องแสดงแถวเบอร์โทร แถวรูป และข้อความ PDPA ภารกิจสาธารณะ (ไม่มีคำว่ายินยอม)', async () => {
+    const s = state('photos', {
       categoryId: 'cat-road',
       categoryName: 'ถนน-ทางเท้า',
       title: 'ถนนพัง',
       description: 'มีหลุมบ่อใหญ่',
+      phone: '0812345678',
+      location: 'หน้าวัดหัวงัว หมู่ 3',
     });
-    const alt = firstReplyAltText(await flow('หน้าวัดหัวงัว หมู่ 3', s));
+    const res = await flow('เสร็จแล้ว ดูสรุป', s);
+    const alt = firstReplyAltText(res);
 
-    expect(alt).toContain('ยินยอม');
-    expect(alt).toContain('043-601-494');
-    expect(alt).toContain('กองช่าง อบต.หัวงัว');
+    expect(alt).not.toContain('ยินยอม');
     expect(alt).toContain(BOT_CONSENT_NOTICE);
-    // ข้อความแจ้งต้องมาก่อนคำแนะนำวิธียืนยัน ไม่ใช่หลัง
+    expect(alt).toContain('ข้อมูลของท่านถูกเก็บและใช้เพื่อให้บริการสาธารณะเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล');
+    expect(alt).toContain('เบอร์โทรติดต่อ: 0812345678');
+    expect(alt).toContain('รูปแนบ: ไม่แนบรูป');
     expect(alt.indexOf(BOT_CONSENT_NOTICE)).toBeLessThan(alt.indexOf('กดปุ่ม'));
+  });
+
+  it('ขั้นเบอร์โทร: รับเฉพาะเลข 9–10 หลัก หรือ "ข้าม"', async () => {
+    const base = state('phone', { categoryId: 'cat-road', title: 'ถนนพัง', description: 'มีหลุมบ่อ' });
+    expect((await flow('123', base)).state?.step).toBe('phone');
+    const ok = await flow('081-234-5678', base);
+    expect(ok.state).toMatchObject({ step: 'location', phone: '0812345678' });
+    const skip = await flow('ข้าม', { ...base, phone: '0899999999' });
+    expect(skip.state?.step).toBe('location');
+    expect(skip.state?.phone).toBeUndefined();
   });
 });
 
@@ -338,6 +359,13 @@ describe('case-flow · หมวดถูกปิดระหว่าง state
     try {
       const result = await flow('ยืนยัน', staleConfirm);
       expect(result.state?.step).toBe('category');
+      expect(result.state?.title).toBe(staleConfirm.title);
+      expect(result.state?.description).toBe(staleConfirm.description);
+      expect(hasCaseDraft(result.state)).toBe(true);
+      // กันล้าง: พิมพ์ "แจ้งเรื่องใหม่" ระหว่างนี้ต้องถามก่อน ไม่ล้างคำตอบเดิม
+      const askNew = await flow('แจ้งเรื่องใหม่', result.state!);
+      expect(askNew.state?.title).toBe(staleConfirm.title);
+      expect(askNew.replies.some((r) => r.type === 'text' && (r.text ?? '').includes('ทำเรื่องเดิมต่อ'))).toBe(true);
       expect(result.replies.some((r) => r.type === 'text' && (r.text ?? '').includes('เลือกหมวดใหม่'))).toBe(true);
       expect(result.replies.some((r) => r.type === 'flex')).toBe(true);
     } finally {
@@ -394,6 +422,20 @@ describe('case-flow · handleConfirmPostback · edit round-trip', () => {
     expect(back.replies[0]?.type).toBe('flex');
     expect(firstReplyAltText(back)).toContain('ถนนพังเพิ่มอีกจุด');
     expect(firstReplyAltText(back)).toContain(BOT_CONSENT_NOTICE);
+  });
+
+  it('edit phone / edit photos: วนเข้าขั้นแก้ไขแล้วกลับหน้าสรุปทันทีพร้อมข้อมูลใหม่', async () => {
+    const ep = await postback('confirm:edit:phone', confirmState);
+    expect(ep?.state?.step).toBe('phone');
+    const phoneDone = await flow('0899998888', ep!.state!);
+    expect(phoneDone.state).toMatchObject({ step: 'confirm', phone: '0899998888' });
+    expect(firstReplyAltText(phoneDone)).toContain('0899998888');
+
+    const eph = await postback('confirm:edit:photos', confirmState);
+    expect(eph?.state?.step).toBe('photos');
+    expect(eph?.state?.editingField).toBe('photos');
+    const photosDone = await flow('เสร็จแล้ว ดูสรุป', eph!.state!);
+    expect(photosDone.state).toMatchObject({ step: 'confirm' });
   });
 
   it('edit title then confirm submits with the edited title', async () => {
@@ -520,6 +562,7 @@ describe('case-flow · ปุ่มบนการ์ดมีผลเฉพา
     ['หัวข้อ', { title: 'ไฟถนนดับ' }],
     ['รายละเอียด', { description: 'ดับมาสามคืน' }],
     ['สถานที่', { location: 'หน้าโรงเรียน ม.5' }],
+    ['เบอร์โทร', { phone: '0891234567' }],
     ['รูป', { attachments: [PHOTO_B] }],
   ])('§ %sต่างจากการ์ดเพียงช่องเดียว ปุ่มยืนยันก็ไม่ส่งเรื่อง', async (_field, change) => {
     await expectUntouched(await buttonOf('confirm:ok', draft), { ...draft, ...change });

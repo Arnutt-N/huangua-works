@@ -47,10 +47,11 @@ async function choose(label: string, option: string) {
 }
 
 describe('ฟอร์มแจ้งเรื่องสำหรับผู้สูงอายุ', () => {
-  it('ทุก control ที่ validate ผิดเชื่อมกับข้อความ role=alert รวม select และ consent', async () => {
+  it('ทุก control ที่ validate ผิดเชื่อมกับข้อความ role=alert รวม select (ไม่มี checkbox ความยินยอมแล้ว)', async () => {
+    expect(screen.queryByRole('checkbox')).toBeNull();
     render(<IntakeForm categories={categories} />);
     await userEvent.setup().click(screen.getByRole('button', { name: 'ส่งเรื่อง' }));
-    for (const id of ['name', 'cid', 'cat', 'title', 'detail', 'province', 'district', 'subdistrict', 'consent']) {
+    for (const id of ['name', 'cid', 'cat', 'title', 'detail', 'province', 'district', 'subdistrict']) {
       const control = document.getElementById(id)!;
       expect(control, id).toHaveAttribute('aria-invalid', 'true');
       const errorId = control.getAttribute('aria-describedby')!.split(' ')[0]!;
@@ -72,7 +73,8 @@ describe('ฟอร์มแจ้งเรื่องสำหรับผู�
     render(<IntakeForm categories={categories} />);
     await waitFor(() => expect(screen.getByLabelText('หมวดเรื่อง')).toHaveTextContent('ถนน'), { timeout: INTAKE_QUERY_TIMEOUT_MS });
     for (const id of ['name', 'cid', 'phone', 'title', 'detail', 'village', 'addr']) expect(document.getElementById(id)).toHaveValue('');
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByText('ข้อมูลของท่านถูกเก็บและใช้เพื่อให้บริการสาธารณะเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล')).toBeTruthy();
   });
 
   it('ปุ่มล้างดราฟต์ล้าง storage และค่าฟอร์มโดยไม่บันทึกกลับ', async () => {
@@ -98,7 +100,6 @@ describe('ฟอร์มแจ้งเรื่องสำหรับผู�
     await choose('อำเภอ', 'ยางตลาด');
     await waitFor(() => expect(screen.getByLabelText('ตำบล')).not.toBeDisabled(), { timeout: INTAKE_QUERY_TIMEOUT_MS });
     await choose('ตำบล', 'หัวงัว');
-    fireEvent.click(screen.getByRole('checkbox'));
     await userEvent.setup().click(screen.getByRole('button', { name: 'ส่งเรื่อง' }));
     await screen.findByRole('heading', { name: 'รับเรื่องเรียบร้อย' }, { timeout: INTAKE_QUERY_TIMEOUT_MS });
     expect(window.localStorage.getItem(INTAKE_DRAFT_KEY)).toBeNull();
@@ -303,8 +304,6 @@ describe('IntakeForm — แนบรูปภาพและ Network Resilience
     await user.upload(fileInput, file);
     await waitFor(() => expect(screen.getByText('pothole.png')).toBeInTheDocument(), { timeout: INTAKE_QUERY_TIMEOUT_MS });
 
-    // ติ๊ก consent
-    fireEvent.click(document.getElementById('consent')!);
 
     // ส่งเรื่อง
     const submitBtn = screen.getByRole('button', { name: 'ส่งเรื่อง' });
@@ -355,7 +354,6 @@ describe('IntakeForm — แนบรูปภาพและ Network Resilience
     await waitFor(() => expect(screen.getByLabelText('ตำบล')).not.toBeDisabled(), { timeout: INTAKE_QUERY_TIMEOUT_MS });
     await choose('ตำบล', 'หัวงัว');
 
-    fireEvent.click(document.getElementById('consent')!);
 
     const submitBtn = screen.getByRole('button', { name: 'ส่งเรื่อง' });
     await user.click(submitBtn);
@@ -411,7 +409,6 @@ describe('IntakeForm — แนบรูปภาพและ Network Resilience
     await waitFor(() => expect(screen.getByLabelText('ตำบล')).not.toBeDisabled(), { timeout: INTAKE_QUERY_TIMEOUT_MS });
     await choose('ตำบล', 'หัวงัว');
 
-    fireEvent.click(document.getElementById('consent')!);
 
     const submitBtn = screen.getByRole('button', { name: 'ส่งเรื่อง' });
     await user.click(submitBtn);

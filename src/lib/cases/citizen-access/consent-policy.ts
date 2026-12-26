@@ -7,11 +7,11 @@ import { grantConsent, CONSENT_VERSION } from '../../consent';
 export type IntakeConsentVia = 'intake_submit' | 'liff_submit' | 'line_bot_submit';
 
 /**
- * บันทึกความยินยอม data_collection ตอนแจ้งเรื่องใหม่
+ * บันทึกการเปิดการเข้าถึงการติดตามเรื่อง (data_collection) ตอนแจ้งเรื่องใหม่
  *
- * § เว็บ/LIFF ติ๊ก checkbox, บอทถือว่าการพิมพ์ "ยืนยัน" หลังข้อความแจ้ง
- * (BOT_CONSENT_NOTICE ใน line/bot/case-flow.ts) = ยินยอม — ถ้าข้อความนั้นหายไป
- * การบันทึก via line_bot_submit จะไม่มีฐานรองรับ
+ * § ฐานกฎหมายของการเก็บข้อมูลคือภารกิจบริการสาธารณะ (PDPA มาตรา 24) ไม่ใช่ความยินยอม —
+ * metadata.basis = 'public_service' สะท้อนสิ่งนี้ แถว isGranted = true ใช้เป็นธงให้
+ * ระบบติดตาม (/track, บอท, LINE notify) แสดงเรื่องได้ และกดระงับการติดตาม (isGranted = false) ได้
  */
 export async function recordIntakeConsent(
   userId: string,
@@ -26,7 +26,7 @@ export async function recordIntakeConsent(
       version: CONSENT_VERSION,
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
-      metadata: { via },
+      metadata: { via, basis: 'public_service' },
     },
     db,
   );

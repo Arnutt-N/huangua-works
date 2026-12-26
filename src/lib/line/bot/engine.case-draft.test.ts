@@ -101,7 +101,7 @@ describe('ระหว่างกรอก — ข้อความทั่�
     'ติดตาม 2 ปีแล้วยังเงียบ',
   ])('§ รายละเอียด "%s" ถูกเก็บครบ หมวด หัวข้อ และรูปไม่หาย', async (text) => {
     const result = await say(text, DRAFTS.description);
-    expect(result.state).toEqual({ ...DRAFTS.description, step: 'location', description: text });
+    expect(result.state).toEqual({ ...DRAFTS.description, step: 'phone', description: text });
     expect(findTrackableCaseStatus).not.toHaveBeenCalled();
     expect(broadcast).not.toHaveBeenCalled();
   });
@@ -284,7 +284,7 @@ describe('ปุ่มติดต่อเจ้าหน้าที่ใช�
   it('ประโยคที่แค่เอ่ยถึงเจ้าหน้าที่ยังเป็นคำตอบ', async () => {
     const text = 'ติดต่อเจ้าหน้าที่ไปแล้วแต่ยังไม่มาดู';
     const result = await say(text, DRAFTS.description);
-    expect(result.state).toMatchObject({ step: 'location', description: text });
+    expect(result.state).toMatchObject({ step: 'phone', description: text });
     expect(broadcast).not.toHaveBeenCalled();
   });
 });
@@ -348,6 +348,21 @@ describe('เพิ่มรูประหว่างกรอก', () => {
 
   const press = (data: string, state: CaseFlowState) =>
     handleConfirmPostback(dbWith(state), parseConfirmPostback(data)!, state, 'U123');
+
+  it('§ ขั้นแนบรูป: ส่งรูปแล้วได้แถบเลือกดูสรุป พิมพ์ "เสร็จแล้ว ดูสรุป" ไปหน้าสรุปแสดงรูปที่แนบ', async () => {
+    const before: CaseFlowState = { ...DRAFTS.confirm, step: 'photos', attachments: [] };
+    const after = await sendPhoto(before);
+    expect(after.state?.step).toBe('photos');
+    expect(after.state?.attachments).toHaveLength(1);
+    expect(after.replies).toHaveLength(1);
+    expect(JSON.stringify(after.replies[0])).toContain('เสร็จแล้ว ดูสรุป');
+    expect(JSON.stringify(after.replies[0])).toContain('แนบรูปแล้ว 1/5 รูป');
+
+    const summary = await say('เสร็จแล้ว ดูสรุป', after.state!);
+    expect(summary.state).toMatchObject({ step: 'confirm' });
+    expect(summary.replies[0]?.type).toBe('flex');
+    expect((summary.replies[0] as { altText: string }).altText).toContain('รูปแนบ: แนบแล้ว 1 รูป');
+  });
 
   it('§ ขั้นยืนยัน: ได้การ์ดใหม่ ปุ่มการ์ดเดิมไม่มีผล', async () => {
     const oldButtons = buttonsOf((await say('ทำเรื่องเดิมต่อ', DRAFTS.confirm)).replies[0]);

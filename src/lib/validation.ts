@@ -149,9 +149,8 @@ export const submitCaseSchema = z.object({
   subDistrictId: geodataIdSchema.optional(),
   villageId: geodataIdSchema.optional(),
   village: villageSchema,
-  consent: z.literal(true, {
-    message: 'กรุณายินยอมให้เก็บข้อมูลก่อนส่งเรื่อง',
-  }),
+  // § ฐานกฎหมายคือภารกิจบริการสาธารณะ (มาตรา 24(6)/(7)) ไม่ใช่ความยินยอม — รับ field เดิมถ้าส่งมาแต่ไม่บังคับ true
+  consent: z.boolean().optional(),
   // § สัญญาณกันสแปม (ดู src/lib/anti-spam.ts) — optional เพื่อให้ client เก่าส่งได้
   // ฟิลด์ลวงต้องว่างสนิท ผู้ใช้จริงกรอกไม่ได้เพราะซ่อนจากจอ+AT+tab order
   websiteUrl: z.string().max(200).nullish(),

@@ -12,7 +12,7 @@ import { csatThankYou, parseCsatPostback, recordCsatResponse, resolveCsatRoundTi
 import { matchIntent } from './intent-matcher';
 import { ensureLineUser, findLineUserByRaw, lookupHash } from '../identity';
 import { parseResponseText } from './response-parser';
-import {
+import { photosPromptMessage,
   startCaseFlow,
   processCaseFlow,
   handleConfirmPostback,
@@ -703,13 +703,18 @@ export async function routeBotMessage(
           return { replies: [{ type: 'text', text: 'แนบครบ 5 รูปแล้วครับ รูปล่าสุดจึงไม่ได้เพิ่มในเรื่องนี้' }] };
         }
         const attachments = [...photos, { url: image.url, type: image.contentType, size: image.sizeBytes }];
-        const next = state.step === 'confirm' ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"' : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
+        const next = state.step === 'confirm'
+          ? 'พิมพ์ "ยืนยัน" เพื่อส่งเรื่อง หรือ "ยกเลิก"'
+          : state.editingField ? `ตอบคำถามขั้นนี้เพื่อกลับไปหน้าสรุปได้เลยครับ` : 'ตอบคำถามก่อนหน้าเพื่อแจ้งเรื่องต่อได้เลยครับ';
         const updated = { ...state, attachments };
         const attached: LineOutgoingMessage = { type: 'text', text: 'แนบรูปแล้ว ' + attachments.length + '/5 รูป ' + next };
         return {
           state: updated,
           // § รูปใหม่ทำให้ปุ่มบนการ์ดเดิมใช้ไม่ได้ (draftRef เปลี่ยน) — ต้องส่งการ์ดใหม่ให้กด
-          replies: state.step === 'confirm' ? [attached, buildConfirmReply(updated)] : [attached],
+          //   ขั้น photos ส่งปุ่ม quickReply ให้กดไปหน้าสรุปได้ทันทีแทน
+          replies: state.step === 'confirm'
+            ? [attached, buildConfirmReply(updated)]
+            : state.step === 'photos' ? [photosPromptMessage(updated)] : [attached],
         };
       }
     }

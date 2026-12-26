@@ -1,4 +1,4 @@
-import { LINE_BOT_NAME } from './organization';
+import { COPY } from '@/lib/copy';
 import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '@/lib/db';
 import { categories } from '@/lib/db/schema';
@@ -30,11 +30,12 @@ export interface CaseFlowState {
   owner?: string;
   conversationId?: string;
   choiceAt?: number;
-  step: 'recentPhotos' | 'choosePhotos' | 'category' | 'title' | 'description' | 'location' | 'confirm';
+  step: 'recentPhotos' | 'choosePhotos' | 'category' | 'title' | 'description' | 'phone' | 'location' | 'photos' | 'confirm';
   categoryId?: string;
   categoryName?: string;
   title?: string;
   description?: string;
+  phone?: string;
   location?: string;
   missCount?: number;
   /**
@@ -59,12 +60,10 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
 };
 
 /**
- * § แจ้งเรื่องผ่านแชท = ให้ความยินยอม (ในแชทไม่มี checkbox) — ข้อความนี้ต้องอยู่ในสรุป
- * ก่อนผู้ใช้พิมพ์ "ยืนยัน" เสมอ เพราะ createCase บันทึก consent via line_bot_submit
- * ทันทีที่ยืนยัน (ดู citizen-access/consent-policy.ts) — ถ้าลบข้อความนี้ การบันทึกนั้นไม่มีฐานรองรับ
+ * § ข้อความแจ้งทราบ PDPA ฐานภารกิจบริการสาธารณะ — ไม่ใช่การขอความยินยอม แสดงทั้งใน body และ altText
+ * (คงชื่อ BOT_CONSENT_NOTICE ไว้เพื่อไม่ให้ import เดิมแตก)
  */
-export const BOT_CONSENT_NOTICE =
-  `${LINE_BOT_NAME}\nการพิมพ์ "ยืนยัน" ถือว่าท่านยินยอมให้องค์การบริหารส่วนตำบลหัวงัว เก็บและใช้ข้อมูลที่แจ้งในแชทนี้ (รวมถึงชื่อที่แสดงและรหัสผู้ใช้ LINE) เพื่อดำเนินการเรื่องของท่าน ตามนโยบายความเป็นส่วนตัวของ อบต. — หากต้องการถอนความยินยอม ติดต่อ 043-601-494`;
+export const BOT_CONSENT_NOTICE = COPY.PDPA_PUBLIC_SERVICE_NOTICE;
 
 export async function startCaseFlow(db: DbOrTx): Promise<{ state: CaseFlowState; reply: LineOutgoingMessage }> {
   return {
@@ -80,7 +79,11 @@ async function fetchActiveCategories(db: DbOrTx): Promise<Array<{ label: string;
 }
 
 const DESCRIPTION_PROMPT = 'กรุณาอธิบายรายละเอียดเพิ่มเติม เช่น ปัญหาเป็นอย่างไร เกิดขึ้นเมื่อไหร่';
+export const PHONE_PROMPT = 'กรุณาระบุเบอร์โทรติดต่อ (ตัวเลข 9–10 หลัก เช่น 0812345678) หรือพิมพ์ "ข้าม" หากไม่ต้องการระบุครับ';
+const PHONE_SKIP_WORDS: ReadonlySet<string> = new Set(['ข้าม', 'ไม่ระบุ', 'ไม่มี', 'skip']);
 const LOCATION_PROMPT = 'กรุณาระบุสถานที่ของเรื่องที่แจ้ง เช่น "หน้าวัดหัวงัว หมู่ 3" หรือส่ง location จาก LINE ได้ครับ';
+export const PHOTOS_PROMPT = 'แนบรูปประกอบเรื่องไหมครับ? (ไม่จำเป็น สูงสุด 5 รูป)\nส่งรูปเข้ามาได้เลย แล้วพิมพ์ "เสร็จแล้ว ดูสรุป" เมื่อส่งครบ หรือกด "ไม่แนบรูป" เพื่อข้ามครับ';
+export const PHOTOS_DONE_WORDS: ReadonlySet<string> = new Set(['เสร็จแล้ว', 'เสร็จแล้วดูสรุป', 'เสร็จแล้ว ดูสรุป', 'ดูสรุป', 'ไม่แนบรูป', 'ข้ามรูป']);
 const CANCELLED_TEXT = 'ยกเลิกแล้วครับ พิมพ์ "แจ้งเรื่องใหม่" เพื่อเริ่มใหม่ได้ตลอด';
 
 function titlePrompt(categoryName: string | undefined): string {
@@ -94,16 +97,37 @@ function backToConfirm(state: CaseFlowState): { state: CaseFlowState; replies: L
 }
 
 export function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
+  const count = state.attachments?.length ?? 0;
   return caseConfirmFlex(
     {
       categoryName: state.categoryName ?? '',
       title: state.title ?? '',
       description: state.description ?? '',
+      phone: state.phone || 'ไม่ระบุ',
       location: state.location ?? '',
+      photoLabel: count ? `แนบแล้ว ${count} รูป` : 'ไม่แนบรูป',
     },
-    (state.attachments?.length ? 'รูปแนบ ' + state.attachments.length + ' รูป' : 'ส่งรูปเพิ่มได้สูงสุด 5 รูปก่อนยืนยัน') + '\n' + BOT_CONSENT_NOTICE,
+    BOT_CONSENT_NOTICE,
     draftRef(state),
   );
+}
+
+/** ข้อความพร้อม quickReply ของขั้นแนบรูป — มีปุ่มให้กดต่อไปหน้าสรุปหรือข้ามรูปเสมอ */
+export function photosPromptMessage(state: CaseFlowState): LineOutgoingMessage {
+  const count = state.attachments?.length ?? 0;
+  const items = count > 0
+    ? ['เสร็จแล้ว ดูสรุป', 'ลบรูปทั้งหมด']
+    : ['ไม่แนบรูป'];
+  const text = count > 0
+    ? `แนบรูปแล้ว ${count}/5 รูป — ส่งรูปเพิ่มได้อีก หรือกด "เสร็จแล้ว ดูสรุป" เพื่อไปหน้าสรุปครับ`
+    : PHOTOS_PROMPT;
+  return {
+    type: 'text',
+    text,
+    quickReply: { items: items.map(label => ({
+      type: 'action', action: { type: 'message', label, text: label },
+    })) },
+  };
 }
 
 /** คำถามของขั้นปัจจุบัน — ใช้ทั้งตอนทำเรื่องเดิมต่อและตอนย้อนแก้จาก bubble ยืนยัน */
@@ -113,8 +137,12 @@ async function currentQuestion(db: DbOrTx, state: CaseFlowState): Promise<LineOu
       return { type: 'text', text: titlePrompt(state.categoryName) };
     case 'description':
       return { type: 'text', text: DESCRIPTION_PROMPT };
+    case 'phone':
+      return { type: 'text', text: PHONE_PROMPT };
     case 'location':
       return { type: 'text', text: LOCATION_PROMPT };
+    case 'photos':
+      return photosPromptMessage(state);
     case 'confirm':
       return buildConfirmReply(state);
     default:
@@ -216,22 +244,50 @@ export async function processCaseFlow(
       if (text.length < 5) {
         return { state, replies: [{ type: 'text', text: 'รายละเอียดสั้นเกินไป กรุณาอธิบายเพิ่มเติมอีกนิดครับ' }] };
       }
-      const next: CaseFlowState = { ...state, step: 'location', description: text };
+      const next: CaseFlowState = { ...state, step: 'phone', description: text };
       if (state.editingField) return backToConfirm(next);
       return {
         state: next,
-        replies: [{ type: 'text', text: LOCATION_PROMPT }],
+        replies: [{ type: 'text', text: PHONE_PROMPT }],
       };
     }
 
+    case 'phone': {
+      let phone = state.phone;
+      if (PHONE_SKIP_WORDS.has(command)) {
+        phone = undefined;
+      } else {
+        const digits = text.replace(/[-\s]/g, '');
+        if (!/^[0-9]{9,10}$/.test(digits)) {
+          return { state, replies: [{ type: 'text', text: 'เบอร์โทรต้องเป็นตัวเลข 9–10 หลัก หรือพิมพ์ "ข้าม" เพื่อไม่ระบุเบอร์ครับ' }] };
+        }
+        phone = digits;
+      }
+      const next: CaseFlowState = { ...state, phone };
+      if (state.editingField) return backToConfirm(next);
+      const after: CaseFlowState = { ...next, step: 'location' };
+      return { state: after, replies: [{ type: 'text', text: LOCATION_PROMPT }] };
+    }
+
     case 'location': {
-      const next: CaseFlowState = { ...state, step: 'confirm', location: text, editingField: null };
-      return { state: next, replies: [buildConfirmReply(next)] };
+      const next: CaseFlowState = { ...state, location: text };
+      if (state.editingField) return backToConfirm(next);
+      const after: CaseFlowState = { ...next, step: 'photos' };
+      return { state: after, replies: [photosPromptMessage(after)] };
+    }
+
+    case 'photos': {
+      if (command === 'ไม่แนบรูป' || command === 'ลบรูปทั้งหมด') {
+        return backToConfirm({ ...state, attachments: undefined });
+      }
+      if (PHOTOS_DONE_WORDS.has(command)) {
+        return backToConfirm(state);
+      }
+      return { state, replies: [photosPromptMessage(state)] };
     }
 
     case 'confirm': {
-      // § ต้องตรงคำสั่งเต็มคำ เพราะการยืนยันบันทึกความยินยอมทันที — BOT_CONSENT_NOTICE
-      //   บอกประชาชนไว้แค่ "ยืนยัน" จึงไม่รับ "ใช่"/"ok" แทน
+      // § ต้องตรงคำสั่งเต็มคำ — ข้อความแจ้งสรุปบอกประชาชนไว้แค่ "ยืนยัน" จึงไม่รับ "ใช่"/"ok" แทน
       if (command === 'ยืนยัน' || command === 'confirm') {
         return submitConfirm(db, state, lineUserId);
       }
@@ -296,8 +352,12 @@ export async function handleConfirmPostback(
       return reopenField(db, state, 'title');
     case 'confirm:edit:description':
       return reopenField(db, state, 'description');
+    case 'confirm:edit:phone':
+      return reopenField(db, state, 'phone');
     case 'confirm:edit:location':
       return reopenField(db, state, 'location');
+    case 'confirm:edit:photos':
+      return { state: { ...state, step: 'photos', editingField: 'photos' }, replies: [photosPromptMessage(state)] };
     default: {
       const _exhaustive: never = postback.action;
       return _exhaustive;
@@ -324,12 +384,13 @@ async function submitConfirm(
   // § F6: หมวดถูกปิดระหว่าง state ค้าง (เริ่มโฟลวตอนยังเปิด) — createCaseInTx ปฏิเสธ
   //   คืนเมนูหมวดที่เปิดอยู่จริงแล้วให้เริ่มหมวดใหม่ แทนการ error ทั้งโฟลว
   if (submission.invalidCategory) {
-    const { state: fresh, reply } = await startCaseFlow(db);
+    // § หมวดปิดระหว่างกรอก หัวข้อ/รายละเอียด/เบอร์/สถานที่/รูปยังใช้ได้ — เก็บไว้ถามเฉพาะหมวดใหม่
+    const kept: CaseFlowState = { ...state, step: 'category', categoryId: undefined, categoryName: undefined, editingField: 'category' };
     return {
-      state: fresh,
+      state: kept,
       replies: [
-        { type: 'text', text: 'หมวดที่เลือกถูกปิดรับเรื่องแล้ว กรุณาเลือกหมวดใหม่จากรายการด้านล่าง' },
-        reply,
+        { type: 'text', text: 'หมวดที่เลือกถูกปิดรับเรื่องแล้ว ข้อมูลที่กรอกไว้อื่นยังอยู่ครบ กรุณาเลือกหมวดใหม่จากรายการด้านล่างแล้วระบบจะนำกลับไปหน้าสรุปครับ' },
+        faqMenuFlex(await fetchActiveCategories(db)),
       ],
     };
   }
@@ -392,6 +453,7 @@ async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: stri
     title: state.title!,
     description: state.description!,
     location: state.location,
+    phoneNumber: state.phone,
     categoryId: state.categoryId,
     lineUserId,
     attachments: state.attachments,

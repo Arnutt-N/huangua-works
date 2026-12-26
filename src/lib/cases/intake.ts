@@ -179,9 +179,8 @@ export async function createCaseInTx(db: DbOrTx, input: CaseIntakeInput): Promis
 
       const submitterId = await resolveCitizen(identity, tx);
 
-    // § ทุกช่องทางบันทึกความยินยอมตอนแจ้ง — เดิมบอทไม่บันทึกเพราะไม่มี checkbox ในแชท
-    // ผลคือเรื่องจากบอท 404 บน /track ขณะที่บอทเองโชว์ได้ (กติกาไม่เท่ากัน)
-    // ตอนนี้บอทแจ้ง BOT_CONSENT_NOTICE ก่อน "ยืนยัน" แล้วบันทึกเป็น line_bot_submit
+    // § บันทึกการเปิดการเข้าถึงการติดตาม (isGranted=true, basis=public_service) ให้เรื่องใหม่
+    // ทุกช่องทาง (web/LIFF/บอท) เหมือนกัน — ฐานกฎหมายคือภารกิจสาธารณะ ไม่ใช่ความยินยอม
     await recordIntakeConsent(
       submitterId,
       intakeConsentVia(input),
@@ -514,7 +513,7 @@ async function markNotification(
 function citizenIdentityOf(input: CaseIntakeInput): CitizenIdentity | null {
   if (input.channel === 'line') {
     return input.lineUserId
-      ? { kind: 'line', lineUserId: input.lineUserId, fullName: input.fullName, source: 'line_intake' }
+      ? { kind: 'line', lineUserId: input.lineUserId, fullName: input.fullName, phoneNumber: input.phoneNumber, source: 'line_intake' }
       : null;
   }
   return input.cid
