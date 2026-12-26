@@ -13,17 +13,33 @@ import type {
   RawCaseForPmqa,
 } from './types';
 
+const bangkokYmFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Bangkok',
+  year: 'numeric',
+  month: 'numeric',
+});
+
+/** เดือน-ปีตามเขตเวลากรุงเทพ (คืน { year ค.ศ., month 1-12 }) — ห้ามใช้ getFullYear/getMonth ของเครื่อง */
+function bangkokYearMonth(date: Date): { year: number; month: number } {
+  const parts = bangkokYmFormatter.formatToParts(date);
+  const year = Number(parts.find((p) => p.type === 'year')?.value);
+  const month = Number(parts.find((p) => p.type === 'month')?.value);
+  return { year, month };
+}
+
 /**
- * คำนวณช่วงวันที่เริ่มต้นและสิ้นสุดของปีงบประมาณไทย
- * ตัวอย่าง: พ.ศ. 2569 (ค.ศ. 2026) -> 1 ต.ค. 2025 00:00:00 ถึง 30 ก.ย. 2026 23:59:59.999
+ * คำนวณช่วงวันที่เริ่มต้นและสิ้นสุดของปีงบประมาณไทยตามเวลากรุงเทพ (UTC+7)
+ * ตัวอย่าง: พ.ศ. 2569 -> 1 ต.ค. 2568 00:00:00+07:00 ถึง 30 ก.ย. 2569 23:59:59.999+07:00
+ * § ใช้ +07:00 คงที่ ห้าม new Date(y, m, d) ซึ่งอิง timezone ของ process — server UTC จะได้ 07:00 ไทย
+ *   ทำให้เรื่อง 1 ต.ค. 00:00-06:59 เวลาไทยหลุดไปปีงบก่อนหน้า
  */
 export function getFiscalYearDateRange(fiscalYearBE: number): {
   startDate: Date;
   endDate: Date;
 } {
   const gregYear = toGregorianYear(fiscalYearBE);
-  const startDate = new Date(gregYear - 1, 9, 1, 0, 0, 0, 0); // เดือน 9 = ต.ค. (0-indexed)
-  const endDate = new Date(gregYear, 8, 30, 23, 59, 59, 999); // เดือน 8 = ก.ย. (0-indexed)
+  const startDate = new Date(`${gregYear - 1}-10-01T00:00:00.000+07:00`);
+  const endDate = new Date(`${gregYear}-09-30T23:59:59.999+07:00`);
 
   return { startDate, endDate };
 }
@@ -106,11 +122,8 @@ export function aggregateMonthlyBreakdown(
 
     // กรองเคสที่สร้างในเดือนและปีที่ตรงกับ slot นี้
     const monthCases = cases.filter((c) => {
-      const d = c.createdAt;
-      return (
-        d.getFullYear() === targetCalendarYear &&
-        d.getMonth() === cfg.calendarMonth - 1
-      );
+      const { year, month } = bangkokYearMonth(c.createdAt);
+      return year === targetCalendarYear && month === cfg.calendarMonth;
     });
 
     const total = monthCases.length;
