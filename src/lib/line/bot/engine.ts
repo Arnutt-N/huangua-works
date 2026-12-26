@@ -24,7 +24,7 @@ import { photosPromptMessage,
 import { draftKeptNotice, hasCaseDraft, isNewCaseRequest, photoKeptNotice } from './case-draft';
 import { geoPromptMessage, isGeoStep, parseGeoPostback } from './geo-flow';
 import { commandText } from './command-text';
-import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
+import { isHandoffCommand, isHandoffRequest, isStaffButtonText, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
 import { getChatSetting, type ChatSettingsScope } from '../settings';
 import { caseStatusFlex, contactFlex, parseConfirmPostback } from '../messages/flex';
@@ -813,6 +813,16 @@ export async function routeBotMessage(
   if (inFlow) {
     const result = await processCaseFlow(db, text, botState, event.source.userId, event.timestamp);
     return { replies: result.replies, state: result.state };
+  }
+
+  // § ปุ่มติดต่อเจ้าหน้าที่ของระบบต้องชนะ intent/FAQ (เช่นคีย์เวิร์ด 'ติดต่อ') และไม่ขึ้นกับ handoff_keywords
+  //   แต่ข้อความที่พิมพ์เองยังปล่อยให้ intent/FAQ ตอบก่อนเหมือนเดิม
+  if (isStaffButtonText(text)) {
+    const hours = await getChatSetting('business_hours', db, settingsScope);
+    if (!isWithinBusinessHours(hours, now)) {
+      return { replies: [{ type: 'text', text: outsideBusinessHoursText(hours) }] };
+    }
+    return { replies: await triggerHandoff(db, conversationId, afterCommit) };
   }
 
   const engineV2 = await getChatSetting('bot_engine_v2', db, settingsScope);

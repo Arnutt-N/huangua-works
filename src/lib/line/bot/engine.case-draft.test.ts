@@ -22,7 +22,8 @@ const { settings } = vi.hoisted(() => ({
 
 vi.mock('../settings', () => ({ getChatSetting: vi.fn(async (key: string) => settings[key]) }));
 vi.mock('./intent-matcher', () => ({ matchIntent: vi.fn(async () => null) }));
-vi.mock('./faq-matcher', () => ({ matchFaq: vi.fn(async () => null) }));
+const mockMatchFaq = vi.hoisted(() => vi.fn(async (_db: unknown, _text: string) => null as { answer: string } | null));
+vi.mock('./faq-matcher', () => ({ matchFaq: mockMatchFaq }));
 vi.mock('../sse/broadcaster', () => ({ broadcast: vi.fn() }));
 vi.mock('@/lib/notify', () => ({ notifyStaffHandoff: vi.fn(async () => undefined) }));
 vi.mock('@/lib/cases/citizen-access', () => ({
@@ -459,6 +460,42 @@ describe('ขอเจ้าหน้าที่ขณะ choosePhotos ต้�
       expect(allText).toContain('รูปที่รอเลือกยังอยู่');
     } finally {
       settings.business_hours = { start: '00:00', end: '24:00', days: [0, 1, 2, 3, 4, 5, 6] };
+    }
+  });
+});
+describe('ปุ่มติดต่อเจ้าหน้าที่ของระบบนอกขั้นตอนแจ้งเรื่องต้องไม่ขึ้นกับ handoff_keywords', () => {
+  it('ผู้ดูแลตั้ง handoff_keywords เป็นคำอื่น การกดปุ่ม rich menu "ติดต่อเจ้าหน้าที่" ต้องส่งต่อเจ้าหน้าที่ทันที', async () => {
+    const saved = settings.handoff_keywords;
+    settings.handoff_keywords = ['คุยกับแอดมิน'];
+    // § จำลอง FAQ เริ่มต้นใน seed-faq.ts ที่มีคีย์เวิร์ด 'ติดต่อ' (จับด้วย includes) — ปุ่มระบบต้องชนะ FAQ
+    mockMatchFaq.mockImplementation(async (_db, text) => text.includes('ติดต่อ') ? { answer: 'โทร 043-601-494' } : null);
+    try {
+      for (const label of ['ติดต่อเจ้าหน้าที่', 'แชทกับเจ้าหน้าที่', 'ติดต่อเจ้าหน้าที่ครับ']) {
+        const result = await say(label, null);
+        expect(label, `label=${label}`).toBe(label);
+        const texts = result.replies.filter((r) => r.type === 'text').map((r) => (r as { text: string }).text).join('\n');
+        expect(texts, `label=${label}`).toContain('ระบบได้แจ้งเจ้าหน้าที่แล้ว');
+        expect(texts, `label=${label}`).not.toContain('ไม่เข้าใจคำถาม');
+      }
+    } finally {
+      settings.handoff_keywords = saved;
+      mockMatchFaq.mockImplementation(async () => null);
+    }
+  });
+
+  it('นอกเวลาทำการปุ่ม "ติดต่อเจ้าหน้าที่" ตอบข้อความนอกเวลา ไม่ขึ้น "ไม่เข้าใจคำถาม"', async () => {
+    const savedK = settings.handoff_keywords;
+    const savedH = settings.business_hours;
+    settings.handoff_keywords = ['คุยกับแอดมิน'];
+    settings.business_hours = { start: '00:00', end: '24:00', days: [] };
+    try {
+      const result = await say('ติดต่อเจ้าหน้าที่', null);
+      const texts = result.replies.filter((r) => r.type === 'text').map((r) => (r as { text: string }).text).join('\n');
+      expect(texts).not.toContain('ไม่เข้าใจคำถาม');
+      expect(texts).not.toContain('ระบบได้แจ้งเจ้าหน้าที่แล้ว');
+    } finally {
+      settings.handoff_keywords = savedK;
+      settings.business_hours = savedH;
     }
   });
 });
