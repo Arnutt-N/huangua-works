@@ -19,7 +19,7 @@ export const REPLACE_DRAFT_COMMAND = 'เริ่มเรื่องใหม
 /** มีข้อมูลที่ผู้ใช้ให้ไว้แล้วและจะหายถ้าเริ่มใหม่ — เลือกหมวดแล้ว หรือแนบรูปไว้ก่อนเลือกหมวด */
 export function hasCaseDraft(state: CaseFlowState | null): boolean {
   // § รวมคำตอบขั้นถัดไปด้วย — หลัง invalid_category categoryId เป็น undefined แต่คำตอบเดิมยังอยู่ ต้องกันล้างโดยไม่ถาม
-  return Boolean(state?.categoryId || state?.attachments?.length || state?.title || state?.description || state?.location || state?.phone);
+  return Boolean(state?.categoryId || state?.attachments?.length || state?.title || state?.description || state?.location || state?.phone || state?.provinceId);
 }
 
 /**
@@ -33,6 +33,11 @@ export function draftRef(state: CaseFlowState): string {
     state.description ?? null,
     state.location ?? null,
     state.phone ?? null,
+    state.provinceId ?? null,
+    state.districtId ?? null,
+    state.subDistrictId ?? null,
+    state.villageId ?? null,
+    state.village ?? null,
     state.attachments?.map((photo) => photo.url) ?? [],
   ];
   return createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16);

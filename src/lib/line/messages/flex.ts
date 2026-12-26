@@ -3,7 +3,7 @@ import {
   STATUS_LABELS_TH_CITIZEN,
   isCaseStatus,
 } from '../../cases/state-machine';
-import type { LineOutgoingMessage } from '../types';
+import type { LineQuickReply, LineOutgoingMessage } from '../types';
 
 /**
  * ชุดสีมาตรฐานสำหรับ LINE Flex Message — ถอดจาก DESIGN.md และ src/styles/tokens.css
@@ -520,7 +520,7 @@ const CONFIRM_FIELD_ROWS: ReadonlyArray<{ field: ConfirmEditableField; label: st
   { field: 'title', label: 'หัวข้อ', key: 'title' },
   { field: 'description', label: 'รายละเอียด', key: 'description' },
   { field: 'phone', label: 'เบอร์โทรติดต่อ', key: 'phone' },
-  { field: 'location', label: 'สถานที่', key: 'location' },
+  { field: 'location', label: 'ที่ตั้ง', key: 'location' },
   { field: 'photos', label: 'รูปแนบ', key: 'photoLabel' },
 ];
 
@@ -573,10 +573,19 @@ export function caseConfirmFlex(
         paddingAll: '16px',
         spacing: 'md',
         contents: [
+          // § action ที่ box ทั้งแถว (ไม่ซ้อน button ใน box ที่มี action) — แตะตรงไหนก็แก้ช่องนั้นได้
           ...CONFIRM_FIELD_ROWS.map((row) => ({
             type: 'box',
             layout: 'horizontal',
             alignItems: 'center',
+            paddingTop: '6px',
+            paddingBottom: '6px',
+            action: {
+              type: 'postback',
+              label: 'แก้ไข',
+              data: `confirm:edit:${row.field}:${ref}`,
+              displayText: `แก้${row.label}`,
+            },
             contents: [
               {
                 type: 'box',
@@ -588,18 +597,13 @@ export function caseConfirmFlex(
                 ],
               },
               {
-                // § ใช้ label สั้น "แก้ไข" + flex: 2 แบบ link เพื่อไม่ให้ข้อความถูกตัดเป็น "..." บนจอมือถือ
-                type: 'button',
-                action: {
-                  type: 'postback',
-                  label: 'แก้ไข',
-                  data: `confirm:edit:${row.field}:${ref}`,
-                  displayText: `แก้${row.label}`,
-                },
-                style: 'link',
+                type: 'text',
+                text: 'แก้ไข',
+                size: 'sm',
+                weight: 'bold',
                 color: FLEX_THEME.accent,
-                height: 'sm',
                 flex: 2,
+                align: 'end',
                 gravity: 'center',
               },
             ],
@@ -650,6 +654,51 @@ export function caseConfirmFlex(
             height: 'sm',
           },
         ],
+      },
+    },
+  };
+}
+
+/** ปุ่มเลือกตัวเลือก geography (postback `geo:pick:...`) — label ต้องสั้นไม่ตัดบนจอ */
+export interface GeoChoiceItem {
+  label: string;
+  data: string;
+  highlight?: boolean;
+}
+
+/** การ์ดเลือกที่ตั้ง (จังหวัด/อำเภอ/ตำบล/หมู่บ้าน) แบบ jsk-app: หัวการ์ดน้ำเงิน + ปุ่มตัวเลือกในตัว + quickReply */
+export function geoChoiceFlex(
+  title: string,
+  subtitle: string,
+  items: ReadonlyArray<GeoChoiceItem>,
+  quickReply: LineQuickReply,
+): LineOutgoingMessage {
+  return {
+    type: 'flex',
+    altText: `${title}\n${items.map((item) => `- ${item.label}`).join('\n')}`,
+    // § ห้ามส่ง quickReply.items ว่าง — LINE ตอบ 400 แล้วทั้งการ์ดไม่ถึงผู้ใช้
+    ...(quickReply.items.length ? { quickReply } : {}),
+    contents: {
+      type: 'bubble',
+      header: flexHeader(title, subtitle),
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: FLEX_THEME.surface,
+        paddingAll: '14px',
+        spacing: 'sm',
+        contents: items.map((item) => ({
+          type: 'button',
+          style: item.highlight ? 'primary' : 'secondary',
+          ...(item.highlight ? { color: FLEX_THEME.headerBg } : { color: FLEX_THEME.surfaceSunken }),
+          height: 'sm',
+          action: {
+            type: 'postback',
+            label: item.label,
+            data: item.data,
+            displayText: item.label,
+          },
+        })),
       },
     },
   };

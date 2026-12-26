@@ -21,6 +21,17 @@ import {
   RESUME_DRAFT_COMMAND,
 } from './case-draft';
 import { commandText } from './command-text';
+import {
+  formatLocationSummary,
+  geoPromptMessage,
+  handleGeoPostback,
+  isGeoStep,
+  handleGeoText,
+  locationMenuMessage,
+  startLocationEdit,
+  type GeoLevel,
+  type GeoPostback,
+} from './geo-flow';
 
 export type { CaseConfirmAction, ConfirmEditableField };
 
@@ -30,13 +41,24 @@ export interface CaseFlowState {
   owner?: string;
   conversationId?: string;
   choiceAt?: number;
-  step: 'recentPhotos' | 'choosePhotos' | 'category' | 'title' | 'description' | 'phone' | 'location' | 'photos' | 'confirm';
+  step: 'recentPhotos' | 'choosePhotos' | 'category' | 'title' | 'description' | 'phone' | 'province' | 'district' | 'subdistrict' | 'village' | 'location' | 'locationMenu' | 'photos' | 'confirm';
   categoryId?: string;
   categoryName?: string;
   title?: string;
   description?: string;
   phone?: string;
+  provinceId?: number;
+  provinceName?: string;
+  districtId?: number;
+  districtName?: string;
+  subDistrictId?: number;
+  subDistrictName?: string;
+  villageId?: number;
+  village?: string;
+  villageLabel?: string;
   location?: string;
+  geoPage?: number;
+  locationEditQueue?: ReadonlyArray<GeoLevel>;
   missCount?: number;
   /**
    * § ช่องที่ย้อนกลับมาแก้จาก bubble ยืนยัน — ตอบคำถามช่องนี้แล้วกลับไป confirm
@@ -104,7 +126,7 @@ export function buildConfirmReply(state: CaseFlowState): LineOutgoingMessage {
       title: state.title ?? '',
       description: state.description ?? '',
       phone: state.phone || 'ไม่ระบุ',
-      location: state.location ?? '',
+      location: formatLocationSummary(state),
       photoLabel: count ? `แนบแล้ว ${count} รูป` : 'ไม่แนบรูป',
     },
     BOT_CONSENT_NOTICE,
@@ -139,8 +161,14 @@ async function currentQuestion(db: DbOrTx, state: CaseFlowState): Promise<LineOu
       return { type: 'text', text: DESCRIPTION_PROMPT };
     case 'phone':
       return { type: 'text', text: PHONE_PROMPT };
+    case 'province':
+    case 'district':
+    case 'subdistrict':
+    case 'village':
     case 'location':
-      return { type: 'text', text: LOCATION_PROMPT };
+      return geoPromptMessage(db, state);
+    case 'locationMenu':
+      return locationMenuMessage();
     case 'photos':
       return photosPromptMessage(state);
     case 'confirm':
@@ -265,15 +293,41 @@ export async function processCaseFlow(
       }
       const next: CaseFlowState = { ...state, phone };
       if (state.editingField) return backToConfirm(next);
-      const after: CaseFlowState = { ...next, step: 'location' };
-      return { state: after, replies: [{ type: 'text', text: LOCATION_PROMPT }] };
+      const after: CaseFlowState = { ...next, step: 'province', geoPage: 0 };
+      return { state: after, replies: [await geoPromptMessage(db, after)] };
     }
 
+    case 'province':
+    case 'district':
+    case 'subdistrict':
+    case 'village':
     case 'location': {
-      const next: CaseFlowState = { ...state, location: text };
-      if (state.editingField) return backToConfirm(next);
-      const after: CaseFlowState = { ...next, step: 'photos' };
-      return { state: after, replies: [photosPromptMessage(after)] };
+      const out = await handleGeoText(db, text, state);
+      if (!out.done) {
+        // § กรณีกลับเข้าเมนูแก้ที่ตั้งจากคำสั่งย่อย ต้องแนบเมนูให้เห็นเสมอ ไม่เงียบหายไป
+        const extra = out.state.step === 'locationMenu' && out.replies.length === 0 ? [locationMenuMessage()] : [];
+        return { state: out.state, replies: [...out.replies, ...extra] };
+      }
+      return out.state.step === 'confirm' ? backToConfirm(out.state) : { state: out.state, replies: [photosPromptMessage(out.state)] };
+    }
+
+    case 'locationMenu': {
+      const targetMap: Record<string, GeoLevel> = {
+        'แก้จังหวัด': 'province',
+        'แก้อำเภอ': 'district',
+        'แก้ตำบล': 'subdistrict',
+        'แก้หมู่บ้าน': 'village',
+        'แก้จุดสังเกต': 'location',
+      };
+      const target = targetMap[command];
+      if (target) {
+        const next: CaseFlowState = { ...state, ...startLocationEdit(target) };
+        return { state: next, replies: [await geoPromptMessage(db, next)] };
+      }
+      if (command === 'กลับหน้าสรุป' || command === 'กลับสรุป') {
+        return backToConfirm({ ...state, locationEditQueue: undefined });
+      }
+      return { state, replies: [locationMenuMessage()] };
     }
 
     case 'photos': {
@@ -314,9 +368,11 @@ async function staleCardReplies(
       { type: 'text', text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาเลือก "ใช้รูป" หรือ "ไม่ใช้รูป" หรือพิมพ์ "ยกเลิก" ครับ' },
     ];
   }
-  if (state && hasCaseDraft(state)) {
+  // § ยังมีโฟลวฉบับร่างเปิดอยู่ (ไม่ใช่ null/recentPhotos/choosePhotos) ต้องแสดงขั้นปัจจุบันเสมอ
+  // ห้ามตอบ "ไม่มีเรื่องที่รอส่ง" เพราะประชาชนจะเข้าใจผิดว่าคำตอบที่กรอกไว้หายแล้ว
+  if (state && state.step !== 'recentPhotos') {
     return [
-      { type: 'text', text: 'ปุ่มที่กดเป็นของการ์ดเก่า จึงยังไม่มีอะไรเปลี่ยนแปลงครับ กรุณาทำต่อจากข้อความด้านล่างครับ' },
+      { type: 'text', text: 'ปุ่มบนการ์ดใบนี้ใช้ไม่ได้แล้วครับ ข้อมูลที่กรอกไว้ยังอยู่ครบ กรุณาทำต่อจากข้อความหรือการ์ดด้านล่างนี้ครับ' },
       await currentQuestion(db, state),
     ];
   }
@@ -354,8 +410,10 @@ export async function handleConfirmPostback(
       return reopenField(db, state, 'description');
     case 'confirm:edit:phone':
       return reopenField(db, state, 'phone');
-    case 'confirm:edit:location':
-      return reopenField(db, state, 'location');
+    case 'confirm:edit:location': {
+      const next: CaseFlowState = { ...state, step: 'locationMenu', editingField: 'location', locationEditQueue: undefined };
+      return { state: next, replies: [locationMenuMessage()] };
+    }
     case 'confirm:edit:photos':
       return { state: { ...state, step: 'photos', editingField: 'photos' }, replies: [photosPromptMessage(state)] };
     default: {
@@ -363,6 +421,30 @@ export async function handleConfirmPostback(
       return _exhaustive;
     }
   }
+}
+
+/** postback ของการ์ดเลือก geography — เรียกจาก engine หลัง gate bot_enabled/mode แล้ว */
+export async function handleCaseGeoPostback(
+  db: DbOrTx,
+  pb: GeoPostback,
+  state: CaseFlowState | null,
+): Promise<{ state: CaseFlowState | null; replies: LineOutgoingMessage[] }> {
+  // § ปุ่มของการ์ดเลือกที่ตั้งจากขั้นเก่า — ไม่รับค่าเก่า แสดงขั้นปัจจุบันทันทีเสมอ
+  if (!state || state.step !== pb.level || !isGeoStep(state.step) || pb.level === 'location') {
+    if (!state || state.step === 'recentPhotos') {
+      return { state, replies: [{ type: 'text', text: 'ตัวเลือกบนการ์ดใบนี้ใช้ไม่ได้แล้วครับ' }] };
+    }
+    return {
+      state,
+      replies: [
+        { type: 'text', text: 'ตัวเลือกบนการ์ดใบนี้ไม่ใช่ของขั้นปัจจุบันแล้วครับ ข้อมูลที่กรอกไว้ยังอยู่ กรุณาทำต่อจากด้านล่างนี้ครับ' },
+        await currentQuestion(db, state),
+      ],
+    };
+  }
+  const out = await handleGeoPostback(db, pb, state);
+  if (!out.finishedGeo) return { state: out.state, replies: out.replies };
+  return out.state.step === 'confirm' ? backToConfirm(out.state) : { state: out.state, replies: [photosPromptMessage(out.state)] };
 }
 
 /**
@@ -385,7 +467,7 @@ async function submitConfirm(
   //   คืนเมนูหมวดที่เปิดอยู่จริงแล้วให้เริ่มหมวดใหม่ แทนการ error ทั้งโฟลว
   if (submission.invalidCategory) {
     // § หมวดปิดระหว่างกรอก หัวข้อ/รายละเอียด/เบอร์/สถานที่/รูปยังใช้ได้ — เก็บไว้ถามเฉพาะหมวดใหม่
-    const kept: CaseFlowState = { ...state, step: 'category', categoryId: undefined, categoryName: undefined, editingField: 'category' };
+    const kept: CaseFlowState = { ...state, step: 'category', categoryId: undefined, categoryName: undefined, editingField: 'category', locationEditQueue: undefined };
     return {
       state: kept,
       replies: [
@@ -452,8 +534,13 @@ async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: stri
     channel: 'line',
     title: state.title!,
     description: state.description!,
-    location: state.location,
+    location: state.location || '',
     phoneNumber: state.phone,
+    provinceId: state.provinceId,
+    districtId: state.districtId,
+    subDistrictId: state.subDistrictId,
+    villageId: state.villageId,
+    village: state.village,
     categoryId: state.categoryId,
     lineUserId,
     attachments: state.attachments,

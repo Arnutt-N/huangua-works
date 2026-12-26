@@ -16,10 +16,12 @@ import { photosPromptMessage,
   startCaseFlow,
   processCaseFlow,
   handleConfirmPostback,
+  handleCaseGeoPostback,
   buildConfirmReply,
   type CaseFlowState,
 } from './case-flow';
 import { draftKeptNotice, hasCaseDraft, isNewCaseRequest } from './case-draft';
+import { geoPromptMessage, isGeoStep, parseGeoPostback } from './geo-flow';
 import { commandText } from './command-text';
 import { isHandoffCommand, isHandoffRequest, triggerHandoff } from './handoff';
 import { getWelcomeMessages } from './welcome';
@@ -714,7 +716,8 @@ export async function routeBotMessage(
           //   ขั้น photos ส่งปุ่ม quickReply ให้กดไปหน้าสรุปได้ทันทีแทน
           replies: state.step === 'confirm'
             ? [attached, buildConfirmReply(updated)]
-            : state.step === 'photos' ? [photosPromptMessage(updated)] : [attached],
+            : state.step === 'photos' ? [photosPromptMessage(updated)]
+            : isGeoStep(state.step) ? [await geoPromptMessage(db, updated)] : [attached],
         };
       }
     }
@@ -724,8 +727,19 @@ export async function routeBotMessage(
       if (botState?.step === 'location') {
         const loc = event.message;
         const locText = loc.address ?? `${loc.latitude},${loc.longitude}`;
+        // § ส่งพิกัดเป็นคำตอบจุดสังเกต — ถ้าเลือกพิกัดผิดกดแก้ไขจากหน้าสรุปได้ทันที
         const result = await processCaseFlow(db, locText, botState, event.source.userId);
         return { replies: result.replies, state: result.state };
+      }
+      if (botState && isGeoStep(botState.step)) {
+        // § ส่งพิกัดเร็วกว่าขั้นจุดสังเกต — บอกตรงๆ ว่ายังไม่บันทึกพิกัด และส่งการ์ดขั้นปัจจุบันให้ทำต่อ
+        return {
+          replies: [
+            { type: 'text', text: 'ยังไม่ได้ถามจุดสังเกตนะครับ ขอเลือกจังหวัด/อำเภอ/ตำบล/หมู่บ้านจากตัวเลือกก่อน เดี๋ยวขั้นถัดไปจะให้ส่งพิกัดหรือจุดสังเกตครับ' },
+            await geoPromptMessage(db, botState),
+          ],
+          state: botState,
+        };
       }
     }
     return { replies: [{ type: 'text', text: 'ได้รับแล้วครับ (รองรับข้อความและ location) พิมพ์ "แจ้งเรื่องใหม่" เพื่อเริ่มแจ้งเรื่อง' }] };
@@ -925,7 +939,8 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
   }
 
   const confirmData = parseConfirmPostback(event.postback.data);
-  if (!confirmData) return emptyTurn(conversationId);
+  const geoData = confirmData ? null : parseGeoPostback(event.postback.data);
+  if (!confirmData && !geoData) return emptyTurn(conversationId);
 
   // § gate อยู่หลัง CSAT เท่านั้น — ห้องที่ปิดงานแล้วอยู่ในมือเจ้าหน้าที่เป็นปกติ แบบสำรวจต้องไม่โดนบล็อกตาม confirm
   const botEnabled = await getChatSetting('bot_enabled', db, settingsScope);
@@ -938,7 +953,9 @@ async function handlePostbackEvent(db: DbOrTx, event: LinePostbackEvent, convers
   const lineUser = await findLineUserByRaw(db, event.source.userId);
   const botState = (lineUser?.botState as CaseFlowState | null) ?? null;
   // § การ์ดเก่าก็ต้องได้คำตอบ — เงียบแล้วประชาชนไม่รู้ว่ากดติดหรือเรื่องถูกส่งไปแล้ว
-  const result = await handleConfirmPostback(db, confirmData, botState, event.source.userId);
+  const result = confirmData
+    ? await handleConfirmPostback(db, confirmData, botState, event.source.userId)
+    : await handleCaseGeoPostback(db, geoData!, botState);
 
   if (lineUser) {
     await updateBotState(db, lineUser.id, result.state);
