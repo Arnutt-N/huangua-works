@@ -10,6 +10,7 @@ import {
   type CaseConfirmSummary,
 } from './flex';
 import type { LineOutgoingMessage } from '../types';
+import { BOT_CONSENT_NOTICE } from '../bot/case-flow';
 
 type FlexMsg = Extract<LineOutgoingMessage, { type: 'flex' }>;
 
@@ -393,5 +394,23 @@ describe('caseConfirmFlex', () => {
       expect(msg.altText).toContain(value);
     }
     expect(msg.altText).toContain(consent);
+  });
+
+  // § LINE ปฏิเสธทั้งคำขอ (400) ถ้า altText เกิน 1500 UTF-16 code units — ประชาชนจะไม่ได้รับอะไรเลย
+  it('altText stays within the LINE limit for long answers, keeping the consent wording and the full body', () => {
+    const long = { categoryName: 'ห'.repeat(5000), title: 'ก'.repeat(5000), description: 'ข'.repeat(5000), location: 'ค'.repeat(5000) };
+    const realConsent = `รูปแนบ 5 รูป\n${BOT_CONSENT_NOTICE}`;
+    const msg = asFlex(caseConfirmFlex(long, realConsent));
+    expect(msg.altText.length).toBeLessThanOrEqual(1500);
+    expect(msg.altText).toContain(realConsent);
+    expect(msg.altText).toContain('พิมพ์ "ยืนยัน" / "ยกเลิก"');
+    expect(JSON.stringify(bodyContents(msg))).toContain(long.description);
+  });
+
+  it('altText never cuts an emoji in half', () => {
+    for (const pad of ['', 'ก']) {
+      const msg = asFlex(caseConfirmFlex({ ...summary, description: pad + '😀'.repeat(2000) }, consent));
+      expect(msg.altText.isWellFormed()).toBe(true);
+    }
   });
 });
