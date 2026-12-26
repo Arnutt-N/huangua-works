@@ -138,7 +138,7 @@ describe('พิมพ์ "แจ้งเรื่องใหม่" ขณะ
   it.each([
     ['title', 'หัวข้อเรื่อง'],
     ['description', 'อธิบายรายละเอียด'],
-    ['location', 'ระบุสถานที่'],
+    ['location', 'จุดสังเกต'],
     ['confirm', 'confirm:ok'],
   ] as const)('เลือก "ทำเรื่องเดิมต่อ" ในขั้น %s → ถามคำถามเดิม ข้อมูลครบ', async (step, question) => {
     const result = await say('ทำเรื่องเดิมต่อ', DRAFTS[step]);

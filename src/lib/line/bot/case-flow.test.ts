@@ -4,7 +4,7 @@ import type { CaseFlowState } from './case-flow';
 import { hasCaseDraft } from './case-draft';
 
 // --- Mock @/lib/db so startCaseFlow / createCase don't hit real Postgres ---
-const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
+const { mockDb, categoryRows } = vi.hoisted(() => {
   const ACTIVE_CATEGORIES = [
     { id: 'cat-road', name: 'ถนน-ทางเท้า', isActive: true, estimatedDays: 7 },
     { id: 'cat-elec', name: 'ไฟฟ้า-แสงสว่าง', isActive: true, estimatedDays: 7 },
@@ -26,15 +26,56 @@ const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
     return getTableName(table as Parameters<typeof getTableName>[0]) === 'categories';
   }
 
+  // § fixture geography จำลองสำหรับโฟลวที่ตั้ง (id คงที่) — filter ตามค่าพ่อใน where() จริง
+  const GEO_TABLES: Record<string, Array<Record<string, unknown>>> = {
+    provinces: [
+      { id: 35, name: 'กาฬสินธุ์' },
+      { id: 10, name: 'กรุงเทพมหานคร' },
+      { id: 40, name: 'ขอนแก่น' },
+    ],
+    districts: [
+      { id: 471, provinceId: 35, name: 'ยางตลาด' },
+      { id: 470, provinceId: 35, name: 'เมืองกาฬสินธุ์' },
+      { id: 101, provinceId: 10, name: 'พระนคร' },
+    ],
+    sub_districts: [
+      { id: 47109, districtId: 471, name: 'หัวงัว' },
+      { id: 47101, districtId: 471, name: 'ยางตลาด' },
+    ],
+    villages: [
+      { id: 9001, subDistrictId: 47109, name: 'หนองกุง' },
+      { id: 9002, subDistrictId: 47109, name: 'ลาดสระบัว' },
+    ],
+  };
+
   function makeThenable() {
     let value: unknown = [];
+    let tableRows: Array<Record<string, unknown>> = [];
+    let parentCol: string | null = null;
     const obj: Record<string, unknown> = {
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
         Promise.resolve(value).then(resolve, reject),
       from: vi.fn((table: unknown) => {
-        // § F6 เทสต์หมวดที่ถูกปิด: categoryRows เปลี่ยนได้ระหว่างเทสต์ — mock ไม่ประเมิน
-        // WHERE จึงคืนทุกแถวที่ตั้งไว้ (intake lookup ด้วย id เห็น isActive=false ได้)
-        value = isCategoriesTable(table) ? categoryRows : [];
+        const name = getTableName(table as Parameters<typeof getTableName>[0]);
+        tableRows = GEO_TABLES[name] ? [...GEO_TABLES[name]!] : [];
+        parentCol = name === 'districts' ? 'provinceId' : name === 'sub_districts' ? 'districtId' : name === 'villages' ? 'subDistrictId' : null;
+        value = isCategoriesTable(table) ? categoryRows : tableRows;
+        return obj;
+      }),
+      where: vi.fn((cond: unknown) => {
+        const nums: number[] = [];
+        const visit = (node: unknown) => {
+          if (!node || typeof node !== 'object') return;
+          if (Array.isArray(node)) { node.forEach(visit); return; }
+          const rec = node as Record<string, unknown>;
+          if ('encoder' in rec && typeof rec['value'] === 'number') nums.push(rec['value'] as number);
+          if (Array.isArray(rec['queryChunks'])) rec['queryChunks'].forEach(visit);
+        };
+        visit(cond);
+        if (nums.length && parentCol) {
+          tableRows = tableRows.filter((r) => r[parentCol!] === nums[0]);
+          value = tableRows;
+        }
         return obj;
       }),
     };
@@ -44,7 +85,7 @@ const { mockDb, categoryRows, ACTIVE_CATEGORIES } = vi.hoisted(() => {
       return obj;
     });
     // § F-011: intake ล็อกแถวหมวดด้วย .for('share') — mock ต้องตอบ chain เดิมได้
-    for (const m of ['where', 'limit', 'orderBy', 'for', 'onConflictDoNothing', 'onConflictDoUpdate', 'returning']) {
+    for (const m of ['limit', 'orderBy', 'for', 'onConflictDoNothing', 'onConflictDoUpdate', 'returning']) {
       obj[m] = vi.fn(() => obj);
     }
     return obj;
@@ -251,9 +292,9 @@ describe('case-flow · processCaseFlow · location step', () => {
     const base = state('phone', { categoryId: 'cat-road', title: 'ถนนพัง', description: 'มีหลุมบ่อ' });
     expect((await flow('123', base)).state?.step).toBe('phone');
     const ok = await flow('081-234-5678', base);
-    expect(ok.state).toMatchObject({ step: 'location', phone: '0812345678' });
+    expect(ok.state).toMatchObject({ step: 'province', phone: '0812345678' });
     const skip = await flow('ข้าม', { ...base, phone: '0899999999' });
-    expect(skip.state?.step).toBe('location');
+    expect(skip.state?.step).toBe('province');
     expect(skip.state?.phone).toBeUndefined();
   });
 });
@@ -458,10 +499,12 @@ describe('case-flow · handleConfirmPostback · edit round-trip', () => {
     expect(firstReplyAltText(back)).toContain('รายละเอียดที่แก้แล้วยาวพอ');
   });
 
-  it('edit location: answer returns to confirm with edited location', async () => {
+  it('edit location: ไปที่เมนูแก้ที่ตั้ง → เลือกแก้จุดสังเกต → ตอบแล้วกลับหน้าสรุป', async () => {
     const edit = await postback('confirm:edit:location', confirmState);
-    expect(edit?.state?.step).toBe('location');
-    const back = await flow('สถานที่ใหม่ หมู่ 5', edit!.state);
+    expect(edit?.state?.step).toBe('locationMenu');
+    const pickPoint = await flow('แก้จุดสังเกต', edit!.state!);
+    expect(pickPoint.state?.step).toBe('location');
+    const back = await flow('สถานที่ใหม่ หมู่ 5', pickPoint.state!);
     expect(back.state?.step).toBe('confirm');
     expect(firstReplyAltText(back)).toContain('สถานที่ใหม่ หมู่ 5');
   });
@@ -620,16 +663,25 @@ describe('case-flow · ปุ่มบนการ์ดมีผลเฉพา
     expect(firstReplyText(again)).toContain(`ติดตาม ${code}`);
   });
 
-  it.each([
-    ['ไม่มี state', null],
-    ['อยู่ที่เมนูหมวดโดยยังไม่มีข้อมูล', { step: 'category' } as CaseFlowState],
-  ])('§ การ์ดเก่าขณะ%s และไม่เคยมีเรื่อง → บอกให้เริ่มใหม่ ไม่แตะ state', async (_label, before) => {
+  it('§ การ์ดเก่าเมื่อไม่มี state → บอกให้เริ่มใหม่ ไม่แตะ state', async () => {
+    const before = null;
     const result = await press(await buttonOf('confirm:ok', draft), before);
-    expect(result.state).toEqual(before);
+    expect(result.state).toBeNull();
     expect(mockDb.insert).not.toHaveBeenCalled();
     expect(result.replies).toHaveLength(1);
     expect(firstReplyText(result)).toContain('แจ้งเรื่องใหม่');
-    expect(firstReplyText(result)).not.toContain('ติดตาม ');
+  });
+
+  it.each([
+    ['อยู่ที่เมนูหมวดโดยยังไม่มีข้อมูล', { step: 'category' } as CaseFlowState],
+  ])('§ การ์ดเก่าขณะ%s → แสดงขั้นปัจจุบันให้ทำต่อ ไม่บอกว่าไม่มีเรื่องรอส่ง', async (_label, before) => {
+    const result = await press(await buttonOf('confirm:ok', draft), before);
+    expect(result.state).toEqual(before);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    // § state ที่ไม่ใช่ null/recentPhotos ต้องแสดงคำถามปัจจุบันให้ทำต่อ ไม่บอกว่าไม่มีเรื่องที่รอส่ง
+    expect(result.replies.length).toBeGreaterThanOrEqual(1);
+    expect(firstReplyText(result)).toContain('ข้อมูลที่กรอกไว้ยังอยู่ครบ');
+    expect(firstReplyText(result)).not.toContain('ไม่มีเรื่องที่รอส่ง');
   });
 
   it('§ กดปุ่มการ์ดเก่าระหว่างขั้นเลือกรูป → ให้เลือกรูปต่อ ไม่ล้างรูปที่รอเลือกและไม่แนะนำเริ่มใหม่', async () => {
