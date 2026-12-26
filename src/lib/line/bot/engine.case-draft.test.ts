@@ -190,6 +190,9 @@ describe('คำสั่งเต็มคำยังใช้ได้ระ�
     'ติดตาม HG123456789.',
     'ติดตาม HG123456789 ครับ.',
     'ติดตาม HG123456789. คะ',
+    'ติดตาม HG123456789 นะคะ',
+    'ติดตาม HG123456789 นะครับ',
+    'ติดตาม HG123456789 นะคะ.',
   ])('"%s" → ค้นเรื่องด้วยเลขที่พิมพ์', async (text) => {
     const result = await say(text, DRAFTS.description);
     const searched = vi.mocked(findTrackableCaseStatus).mock.calls.map(([code]) => code.replace(/\s/g, ''));
@@ -385,5 +388,77 @@ describe('เพิ่มรูประหว่างกรอก', () => {
     const result = await sendPhoto(DRAFTS[step]);
     expect(result.replies).toHaveLength(1);
     expect(result.state?.attachments).toHaveLength(2);
+  });
+});
+describe('#295 ข้อ 2 — พิมพ์ "แจ้งเรื่องใหม่" ซ้ำขณะ choosePhotos รูปต้องไม่หาย', () => {
+  const choosing = (): CaseFlowState => ({
+    step: 'choosePhotos',
+    owner: 'user-pk',
+    conversationId: 'conv-1',
+    choiceAt: Date.now() - 10_000,
+    recent: [{ at: Date.now() - 20_000, photo: PHOTO }],
+  });
+
+  it('§ ขณะ choosePhotos พิมพ์ "แจ้งเรื่องใหม่" ซ้ำ → ถามก่อน รูปยังอยู่ครบ ไม่ส่งเมนูเริ่มใหม่ทันที', async () => {
+    const before = choosing();
+    const result = await say('แจ้งเรื่องใหม่', before);
+    expect(stateAfter(result, before)).toEqual(before);
+    expect(result.replies).toHaveLength(1);
+    expect(JSON.stringify(result.replies[0])).toContain('ทำเรื่องเดิมต่อ');
+    expect(JSON.stringify(result.replies[0])).toContain('เริ่มเรื่องใหม่');
+  });
+
+  it('§ ถามแทนที่แล้วเลือก "ทำเรื่องเดิมต่อ" → ได้ปุ่มเลือกรูปกลับมาพร้อมรูปเดิม', async () => {
+    const before = choosing();
+    const asked = await say('แจ้งเรื่องใหม่', before);
+    const resumed = await say('ทำเรื่องเดิมต่อ', stateAfter(asked, before));
+    expect(stateAfter(resumed, before)).toEqual(before);
+    expect(JSON.stringify(resumed.replies)).toContain('ใช้รูป');
+    expect(JSON.stringify(resumed.replies)).toContain('ไม่ใช้รูป');
+  });
+
+  it('§ กดยืนยัน "เริ่มเรื่องใหม่" จริง → จึงไปเมนูหมวดเริ่มต้นใหม่ (ทิ้งรูปตามที่ผู้ใช้เลือก)', async () => {
+    const before = choosing();
+    const result = await say('เริ่มเรื่องใหม่', before);
+    expect(result.state).toEqual({ step: 'category' });
+  });
+
+  it('§ ระหว่าง choosePhotos กดปุ่มการ์ดเก่า → ได้ปุ่มเลือกรูปต่อ ไม่ล้าง recent', async () => {
+    const before = choosing();
+    const result = await handleConfirmPostback(dbWith(before), { action: 'confirm:ok', ref: '0123456789abcdef' }, before, 'U123');
+    expect(result.state).toEqual(before);
+    expect(JSON.stringify(result.replies)).toContain('ใช้รูป');
+  });
+});
+
+describe('ขอเจ้าหน้าที่ขณะ choosePhotos ต้องบอกว่ารูปยังรอเลือกอยู่', () => {
+  const choosing = (): CaseFlowState => ({
+    step: 'choosePhotos',
+    owner: 'user-pk',
+    conversationId: 'conv-1',
+    choiceAt: Date.now() - 10_000,
+    recent: [{ at: Date.now() - 20_000, photo: PHOTO }],
+  });
+
+  it('ในเวลาทำการ: มีข้อความเตือนเรื่องรูปที่รอเลือก และรูปไม่หายจาก state', async () => {
+    const before = choosing();
+    const result = await say('ติดต่อเจ้าหน้าที่', before);
+    expect(stateAfter(result, before)).toEqual(before);
+    const allText = JSON.stringify(result.replies);
+    expect(allText).toContain('รูปที่รอเลือกยังอยู่');
+    expect(allText).toContain('ใช้รูป');
+  });
+
+  it('นอกเวลาทำการ: มีข้อความเตือนรูปที่รอเลือกโดยไม่บอกให้รอเจ้าหน้าที่', async () => {
+    settings.business_hours = { start: '00:00', end: '24:00', days: [] };
+    try {
+      const before = choosing();
+      const result = await say('ติดต่อเจ้าหน้าที่', before);
+      expect(stateAfter(result, before)).toEqual(before);
+      const allText = JSON.stringify(result.replies);
+      expect(allText).toContain('รูปที่รอเลือกยังอยู่');
+    } finally {
+      settings.business_hours = { start: '00:00', end: '24:00', days: [0, 1, 2, 3, 4, 5, 6] };
+    }
   });
 });
