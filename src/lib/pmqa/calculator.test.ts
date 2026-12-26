@@ -17,18 +17,9 @@ describe('PMQA Calculator — Fiscal Year & Date Ranges', () => {
 
     // 2569 พ.ศ. = 2026 ค.ศ.
     // วันเริ่มต้น: 1 ต.ค. 2025 00:00:00.000
-    expect(startDate.getFullYear()).toBe(2025);
-    expect(startDate.getMonth()).toBe(9); // October
-    expect(startDate.getDate()).toBe(1);
-    expect(startDate.getHours()).toBe(0);
-    expect(startDate.getMinutes()).toBe(0);
-
-    // วันสิ้นสุด: 30 ก.ย. 2026 23:59:59.999
-    expect(endDate.getFullYear()).toBe(2026);
-    expect(endDate.getMonth()).toBe(8); // September
-    expect(endDate.getDate()).toBe(30);
-    expect(endDate.getHours()).toBe(23);
-    expect(endDate.getMinutes()).toBe(59);
+    // § ตรวจ ISO instant ตามเวลาไทย (UTC+7) ไม่ขึ้นกับ timezone ของ process (Vercel = UTC)
+    expect(startDate.toISOString()).toBe('2025-09-30T17:00:00.000Z');
+    expect(endDate.toISOString()).toBe('2026-09-30T16:59:59.999Z');
   });
 });
 
@@ -201,5 +192,40 @@ describe('PMQA Calculator — Full Report aggregation', () => {
     expect(report.rejectedCount).toBe(0);
     expect(report.resolutionRate).toBe(0);
     expect(report.categories[0]?.total).toBe(0);
+  });
+});
+
+describe('PMQA Calculator — ปีงบตามเวลาไทยไม่ขึ้นกับ TZ ของ server (บั๊ก 1 ต.ค. 00:00-06:59)', () => {
+  it('ช่วงวันเวลาปีงบ 2570 เริ่ม 1 ต.ค. 2569 00:00 กรุงเทพ (2026-09-30T17:00:00Z) และจบ 30 ก.ย. 2570 23:59:59.999 กรุงเทพ', () => {
+    const { startDate, endDate } = getFiscalYearDateRange(2570);
+    expect(startDate.toISOString()).toBe('2026-09-30T17:00:00.000Z');
+    expect(endDate.toISOString()).toBe('2027-09-30T16:59:59.999Z');
+  });
+
+  it('เรื่องเวลาไทย 1 ต.ค. 00:00-06:59 ถูกนับเข้าปีงบใหม่ใน bucket ตุลาคม ไม่ตกไปปีเดิมเมื่อ server เป็น UTC', () => {
+    const cases: RawCaseForPmqa[] = [
+      // 30 ก.ย. 23:59:59.999 เวลาไทย = 16:59:59.999Z → ปีเดิม (2569) เดือน ก.ย.
+      { id: 'old-end', createdAt: new Date('2026-09-30T16:59:59.999Z'), status: 'done', categoryId: 'c1' },
+      // 1 ต.ค. 00:00:00 เวลาไทย = 17:00:00Z → ปีใหม่ (2570) เดือน ต.ค.
+      { id: 'new-start', createdAt: new Date('2026-09-30T17:00:00.000Z'), status: 'in_progress', categoryId: 'c1' },
+      // 1 ต.ค. 06:30 เวลาไทย = 30 ก.ย. 23:30Z → ปีใหม่ (2570) เดือน ต.ค. (เดิมจะตกปีเดิมหรือเดือนก.ย.บน UTC)
+      { id: 'early-morning', createdAt: new Date('2026-09-30T23:30:00.000Z'), status: 'pending', categoryId: 'c1' },
+      // 30 ก.ย. 2570 23:59:59 เวลาไทย = 16:59:59Z → ปีใหม่ (2570) เดือน ก.ย.
+      { id: 'sep-end', createdAt: new Date('2027-09-30T16:59:59.000Z'), status: 'closed', categoryId: 'c1' },
+    ];
+    const categories: CategoryLookup[] = [{ id: 'c1', name: 'ถนน' }];
+
+    const newReport = calculatePmqaReport({ cases, categories, fiscalYearBE: 2570 });
+    expect(newReport.totalCases).toBe(3);
+    expect(newReport.monthlyBreakdown[0]?.monthName).toBe('ตุลาคม');
+    expect(newReport.monthlyBreakdown[0]?.total).toBe(2);
+    expect(newReport.monthlyBreakdown[11]?.monthName).toBe('กันยายน');
+    expect(newReport.monthlyBreakdown[11]?.total).toBe(1);
+
+    const oldReport = calculatePmqaReport({ cases, categories, fiscalYearBE: 2569 });
+    expect(oldReport.totalCases).toBe(1);
+    expect(oldReport.monthlyBreakdown[11]?.total).toBe(1);
+    // ผลรวม 12 เดือนต้องเท่ากับ totalCases ไม่มีเรื่องหลุด bucket เดือน
+    expect(newReport.monthlyBreakdown.reduce((sum, m) => sum + m.total, 0)).toBe(newReport.totalCases);
   });
 });
