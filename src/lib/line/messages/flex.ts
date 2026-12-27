@@ -105,7 +105,9 @@ function resolveStatusTimeline(status: string): {
     };
   }
   return {
-    stages: NORMAL_STATUS_STAGES,
+    stages: status === 'pending'
+      ? [STATUS_LABELS_TH_CITIZEN.pending, ...NORMAL_STATUS_STAGES.slice(1)]
+      : NORMAL_STATUS_STAGES,
     activeIdx: 0,
     statusColor: FLEX_THEME.accent,
     isRejected: false,
@@ -251,7 +253,6 @@ export function caseStatusFlex(trackingCode: string, status: string, title: stri
         spacing: 'xs',
         backgroundColor: FLEX_THEME.headerBg,
         contents: [
-          { type: 'text', text: 'เลขติดตาม', color: FLEX_THEME.subtleOnDark, size: 'xs' },
           { type: 'text', text: trackingCode, color: '#FFFFFF', size: 'xl', weight: 'bold' },
           {
             type: 'text',

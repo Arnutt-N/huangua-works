@@ -20,6 +20,21 @@ function asFlex(msg: LineOutgoingMessage): FlexMsg {
 }
 
 describe('caseStatusFlex', () => {
+  it.each([
+    ['pending', 'รอรับเรื่อง', 'รับเรื่องแล้ว'],
+    ['received', 'รับเรื่องแล้ว', 'รอรับเรื่อง'],
+  ])('หัวการ์ดสองบรรทัดและขั้นแรกตรงกับสถานะ %s', (status, label, wrongLabel) => {
+    const code = 'HG123456789';
+    const msg = asFlex(caseStatusFlex(code, status, 'ไฟถนนดับ'));
+    const header = msg.contents.header as { contents: { text: string }[] };
+    expect(header.contents.map(row => row.text)).toEqual([code, `สถานะปัจจุบัน: ${label}`]);
+    const body = msg.contents.body as { contents: unknown[] };
+    const firstStep = JSON.stringify(body.contents[2]);
+    expect(firstStep).toContain(label);
+    expect(firstStep).toContain('กำลังอยู่ในขั้นตอนนี้');
+    expect(firstStep).not.toContain(wrongLabel);
+  });
+
   it('returns a flex message with type "flex"', () => {
     const msg = caseStatusFlex('HN123456789', 'received', 'ถนนพัง');
     expect(msg.type).toBe('flex');
