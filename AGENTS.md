@@ -286,6 +286,12 @@ That third file exists specifically because a gate you have to remember to run i
 
 ---
 
+## Secret & credentials (กฎเหล็ก)
+
+- **ห้าม** `read`, `grep`, `rg`, `glob`, `find` หรืออ่านด้วยสคริปต์เพื่อดึงค่ารหัสผ่าน, token, API key, credential จากไฟล์ env หรือโฟลเดอร์ `secrets/` — รวมถึงคำสั่งที่ตั้งใจ mask ผลลัพธ์
+- **ห้าม** แสดงหรือพิมพ์ค่าความลับในคำตอบ/แชท และ**ห้ามส่งออกข้างนอก** (URL/query ของ web tool, fetch, HTTP request หรือ MCP ภายนอก)
+- งาน migration/SQL production ให้ใช้ **Supabase MCP** (`mcp__supabase__*`) หรือส่งสคริปต์ให้ผู้ใช้รันเอง โดยสคริปต์คืนเฉพาะ `OK`/`FAIL` และจำนวน
+
 ## Conventions
 
 - **Comments and user-facing strings are Thai.** A `§` prefix marks a comment that explains a non-obvious decision or a bug that was fixed by the current shape of the code. Preserve them — they carry the "why", and several document redirect loops, timing oracles, and cache-invalidation traps that are easy to reintroduce.
