@@ -81,6 +81,7 @@ const { mockDb, categoryRows } = vi.hoisted(() => {
     };
     // § intake ใช้ ON CONFLICT/RETURNING ใน tx; mock ต้องคืน id ของแถวที่ insert
     obj.values = vi.fn((row: Record<string, unknown>) => {
+      mockDb.recordInsert(row);
       value = [row];
       return obj;
     });
@@ -92,6 +93,7 @@ const { mockDb, categoryRows } = vi.hoisted(() => {
   }
 
   const mockDb = {
+    recordInsert: vi.fn(),
     select: vi.fn(() => makeThenable()),
     insert: vi.fn(() => makeThenable()),
     // § ใช้ mockDb เดิมเป็น tx เพื่อทดสอบ bot flow ผ่าน createCase โดยไม่แตะ DB จริง
@@ -323,6 +325,19 @@ describe('case-flow · processCaseFlow · confirm step', () => {
   it('re-prompts on ambiguous input (not ยืนยัน/ยกเลิก)', async () => {
     const result = await flow('ไม่แน่ใจ', confirmState);
     expect(result.state?.step).toBe('confirm');
+  });
+
+  it.each(['', 'หน้าวัด'])('แจ้งที่อยู่ครบและเก็บจุดสังเกตแยกไว้ "%s"', async (location) => {
+    mockDb.recordInsert.mockClear();
+    await flow('ยืนยัน', {
+      ...confirmState, location, provinceName: 'กาฬสินธุ์', districtName: 'ยางตลาด',
+      subDistrictName: 'หัวงัว', villageId: 9001, villageLabel: 'หนองกุง',
+    });
+    expect(mockDb.recordInsert).toHaveBeenCalledWith(expect.objectContaining({ villageId: 9001, location }));
+    expect(mockDb.recordInsert).toHaveBeenCalledWith(expect.objectContaining({
+      caseId: expect.any(String), categoryName: 'ถนน-ทางเท้า',
+      location: 'กาฬสินธุ์ › ยางตลาด › หัวงัว › หนองกุง' + (location ? ' · หน้าวัด' : ''),
+    }));
   });
 
   it('confirms on "ยืนยัน" → creates case, returns tracking code', async () => {
