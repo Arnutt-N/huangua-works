@@ -22,6 +22,7 @@ import {
 } from './case-draft';
 import { commandText } from './command-text';
 import {
+  formatLocationAltLine,
   formatLocationSummary,
   geoPromptMessage,
   handleGeoPostback,
@@ -560,6 +561,9 @@ async function submitLineCase(db: DbOrTx, state: CaseFlowState, lineUserId: stri
     title: state.title!,
     description: state.description!,
     location: state.location || '',
+    notificationLocation: state.provinceName || state.districtName || state.subDistrictName || state.villageLabel || state.village
+      ? formatLocationAltLine(state)
+      : undefined,
     phoneNumber: state.phone,
     provinceId: state.provinceId,
     districtId: state.districtId,

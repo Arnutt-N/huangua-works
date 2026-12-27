@@ -33,6 +33,8 @@ export interface CaseIntakeInput {
   title: string;
   description: string;
   location?: string;
+  /** ที่อยู่รวมสำหรับแจ้งเจ้าหน้าที่ โดยแยกจากจุดสังเกตในตัวเรื่อง */
+  notificationLocation?: string;
   categoryId: string;
   cid?: string;
   fullName?: string;
@@ -272,7 +274,7 @@ export async function createCaseInTx(db: DbOrTx, input: CaseIntakeInput): Promis
       title: input.title,
       categoryName: category.name,
       channel: input.channel,
-      location: input.location ?? null,
+      location: input.notificationLocation ?? input.location ?? null,
     }).onConflictDoNothing();
 
     return { ok: true, caseId, trackingCode: issuedTrackingCode, estimatedDays };
